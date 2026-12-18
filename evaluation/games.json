@@ -1,0 +1,702 @@
+[
+  {
+    "game": "G01",
+    "pair": 1,
+    "group": "A",
+    "prompt": "r2",
+    "seat": 0,
+    "deck_ids": [
+      "79481c0b6224f134",
+      "b92af0174d345de3"
+    ],
+    "winner": 0,
+    "rounds": 8,
+    "decisions": 31
+  },
+  {
+    "game": "G02",
+    "pair": 1,
+    "group": "A",
+    "prompt": "r2",
+    "seat": 1,
+    "deck_ids": [
+      "b92af0174d345de3",
+      "79481c0b6224f134"
+    ],
+    "winner": 1,
+    "rounds": 7,
+    "decisions": 33
+  },
+  {
+    "game": "G03",
+    "pair": 2,
+    "group": "A",
+    "prompt": "r2",
+    "seat": 0,
+    "deck_ids": [
+      "1688e75266adf67d",
+      "52ae1672414d3097"
+    ],
+    "winner": 1,
+    "rounds": 9,
+    "decisions": 38
+  },
+  {
+    "game": "G04",
+    "pair": 2,
+    "group": "A",
+    "prompt": "r2",
+    "seat": 1,
+    "deck_ids": [
+      "52ae1672414d3097",
+      "1688e75266adf67d"
+    ],
+    "winner": 0,
+    "rounds": 7,
+    "decisions": 29
+  },
+  {
+    "game": "G05",
+    "pair": 3,
+    "group": "A",
+    "prompt": "r2",
+    "seat": 0,
+    "deck_ids": [
+      "06d58a9d6fa4ca30",
+      "5bd78a7f69dce885"
+    ],
+    "winner": 0,
+    "rounds": 9,
+    "decisions": 35
+  },
+  {
+    "game": "G06",
+    "pair": 3,
+    "group": "A",
+    "prompt": "r2",
+    "seat": 1,
+    "deck_ids": [
+      "5bd78a7f69dce885",
+      "06d58a9d6fa4ca30"
+    ],
+    "winner": 1,
+    "rounds": 8,
+    "decisions": 31
+  },
+  {
+    "game": "G07",
+    "pair": 4,
+    "group": "A",
+    "prompt": "r2",
+    "seat": 0,
+    "deck_ids": [
+      "60e75b895eaacfcf",
+      "582320c550d5a6dc"
+    ],
+    "winner": 1,
+    "rounds": 13,
+    "decisions": 53
+  },
+  {
+    "game": "G08",
+    "pair": 4,
+    "group": "A",
+    "prompt": "r2",
+    "seat": 1,
+    "deck_ids": [
+      "582320c550d5a6dc",
+      "60e75b895eaacfcf"
+    ],
+    "winner": 1,
+    "rounds": 7,
+    "decisions": 24
+  },
+  {
+    "game": "G09",
+    "pair": 5,
+    "group": "A",
+    "prompt": "r2",
+    "seat": 0,
+    "deck_ids": [
+      "6187f2228d21f565",
+      "5e7587fb44496280"
+    ],
+    "winner": 1,
+    "rounds": 8,
+    "decisions": 31
+  },
+  {
+    "game": "G10",
+    "pair": 5,
+    "group": "A",
+    "prompt": "r2",
+    "seat": 1,
+    "deck_ids": [
+      "5e7587fb44496280",
+      "6187f2228d21f565"
+    ],
+    "winner": 0,
+    "rounds": 7,
+    "decisions": 39
+  },
+  {
+    "game": "G11",
+    "pair": 6,
+    "group": "B",
+    "prompt": "r2",
+    "seat": 0,
+    "deck_ids": [
+      "cde4e4ba08fa2779",
+      "0a2a72a8a385e56c"
+    ],
+    "winner": 0,
+    "rounds": 5,
+    "decisions": 26
+  },
+  {
+    "game": "G12",
+    "pair": 6,
+    "group": "B",
+    "prompt": "r2",
+    "seat": 1,
+    "deck_ids": [
+      "0a2a72a8a385e56c",
+      "cde4e4ba08fa2779"
+    ],
+    "winner": 1,
+    "rounds": 5,
+    "decisions": 24
+  },
+  {
+    "game": "G13",
+    "pair": 7,
+    "group": "B",
+    "prompt": "r2",
+    "seat": 0,
+    "deck_ids": [
+      "22b32647c0e2250c",
+      "a42cc4eece4adef8"
+    ],
+    "winner": 0,
+    "rounds": 6,
+    "decisions": 46
+  },
+  {
+    "game": "G14",
+    "pair": 7,
+    "group": "B",
+    "prompt": "r2",
+    "seat": 1,
+    "deck_ids": [
+      "a42cc4eece4adef8",
+      "22b32647c0e2250c"
+    ],
+    "winner": 1,
+    "rounds": 7,
+    "decisions": 52
+  },
+  {
+    "game": "G15",
+    "pair": 8,
+    "group": "B",
+    "prompt": "r2",
+    "seat": 0,
+    "deck_ids": [
+      "761fd46e6cc9354d",
+      "33aba7a54567b8f0"
+    ],
+    "winner": 1,
+    "rounds": 6,
+    "decisions": 38
+  },
+  {
+    "game": "G16",
+    "pair": 8,
+    "group": "B",
+    "prompt": "r2",
+    "seat": 1,
+    "deck_ids": [
+      "33aba7a54567b8f0",
+      "761fd46e6cc9354d"
+    ],
+    "winner": 1,
+    "rounds": 6,
+    "decisions": 49
+  },
+  {
+    "game": "G17",
+    "pair": 9,
+    "group": "B",
+    "prompt": "r2",
+    "seat": 0,
+    "deck_ids": [
+      "2990a8550e43d348",
+      "582320c550d5a6dc"
+    ],
+    "winner": 0,
+    "rounds": 7,
+    "decisions": 45
+  },
+  {
+    "game": "G18",
+    "pair": 9,
+    "group": "B",
+    "prompt": "r2",
+    "seat": 1,
+    "deck_ids": [
+      "582320c550d5a6dc",
+      "2990a8550e43d348"
+    ],
+    "winner": 1,
+    "rounds": 5,
+    "decisions": 34
+  },
+  {
+    "game": "G19",
+    "pair": 10,
+    "group": "B",
+    "prompt": "r2",
+    "seat": 0,
+    "deck_ids": [
+      "130b7c6eb814fcaa",
+      "24739581c4d9eeee"
+    ],
+    "winner": 0,
+    "rounds": 6,
+    "decisions": 34
+  },
+  {
+    "game": "G20",
+    "pair": 10,
+    "group": "B",
+    "prompt": "r2",
+    "seat": 1,
+    "deck_ids": [
+      "24739581c4d9eeee",
+      "130b7c6eb814fcaa"
+    ],
+    "winner": 1,
+    "rounds": 6,
+    "decisions": 30
+  },
+  {
+    "game": "G21",
+    "pair": 11,
+    "group": "B",
+    "prompt": "r2",
+    "seat": 0,
+    "deck_ids": [
+      "3bd3d541d6c0eb98",
+      "bb1841b0f1fdd432"
+    ],
+    "winner": 0,
+    "rounds": 6,
+    "decisions": 29
+  },
+  {
+    "game": "G22",
+    "pair": 11,
+    "group": "B",
+    "prompt": "r2",
+    "seat": 1,
+    "deck_ids": [
+      "bb1841b0f1fdd432",
+      "3bd3d541d6c0eb98"
+    ],
+    "winner": 1,
+    "rounds": 5,
+    "decisions": 30
+  },
+  {
+    "game": "G23",
+    "pair": 12,
+    "group": "B",
+    "prompt": "r2",
+    "seat": 0,
+    "deck_ids": [
+      "fab8256c159f45af",
+      "57c9fbf64fe1b70d"
+    ],
+    "winner": 0,
+    "rounds": 5,
+    "decisions": 34
+  },
+  {
+    "game": "G24",
+    "pair": 12,
+    "group": "B",
+    "prompt": "r2",
+    "seat": 1,
+    "deck_ids": [
+      "57c9fbf64fe1b70d",
+      "fab8256c159f45af"
+    ],
+    "winner": 1,
+    "rounds": 6,
+    "decisions": 43
+  },
+  {
+    "game": "G25",
+    "pair": 13,
+    "group": "B",
+    "prompt": "r3",
+    "seat": 0,
+    "deck_ids": [
+      "fe47847b2d9826f6",
+      "56fb30ea02ed1b83"
+    ],
+    "winner": 0,
+    "rounds": 5,
+    "decisions": 26
+  },
+  {
+    "game": "G26",
+    "pair": 13,
+    "group": "B",
+    "prompt": "r3",
+    "seat": 1,
+    "deck_ids": [
+      "56fb30ea02ed1b83",
+      "fe47847b2d9826f6"
+    ],
+    "winner": 1,
+    "rounds": 6,
+    "decisions": 31
+  },
+  {
+    "game": "G27",
+    "pair": 14,
+    "group": "B",
+    "prompt": "r3",
+    "seat": 0,
+    "deck_ids": [
+      "3df6698389dcf40e",
+      "f873dd27f5ce49fa"
+    ],
+    "winner": 0,
+    "rounds": 6,
+    "decisions": 24
+  },
+  {
+    "game": "G28",
+    "pair": 14,
+    "group": "B",
+    "prompt": "r3",
+    "seat": 1,
+    "deck_ids": [
+      "f873dd27f5ce49fa",
+      "3df6698389dcf40e"
+    ],
+    "winner": 1,
+    "rounds": 7,
+    "decisions": 43
+  },
+  {
+    "game": "G29",
+    "pair": 15,
+    "group": "B",
+    "prompt": "r3",
+    "seat": 0,
+    "deck_ids": [
+      "f7836c3e3f5db81e",
+      "c5929f9df724f80d"
+    ],
+    "winner": 0,
+    "rounds": 10,
+    "decisions": 64
+  },
+  {
+    "game": "G30",
+    "pair": 15,
+    "group": "B",
+    "prompt": "r3",
+    "seat": 1,
+    "deck_ids": [
+      "c5929f9df724f80d",
+      "f7836c3e3f5db81e"
+    ],
+    "winner": 1,
+    "rounds": 11,
+    "decisions": 71
+  },
+  {
+    "game": "G31",
+    "pair": 16,
+    "group": "B",
+    "prompt": "r3",
+    "seat": 0,
+    "deck_ids": [
+      "6a6246ef17c77aba",
+      "d0ba6e7329282ae2"
+    ],
+    "winner": 0,
+    "rounds": 5,
+    "decisions": 32
+  },
+  {
+    "game": "G32",
+    "pair": 16,
+    "group": "B",
+    "prompt": "r3",
+    "seat": 1,
+    "deck_ids": [
+      "d0ba6e7329282ae2",
+      "6a6246ef17c77aba"
+    ],
+    "winner": 0,
+    "rounds": 5,
+    "decisions": 38
+  },
+  {
+    "game": "G33",
+    "pair": 17,
+    "group": "B",
+    "prompt": "r3",
+    "seat": 0,
+    "deck_ids": [
+      "3fec3658f9c645fe",
+      "268ddf4d634178ff"
+    ],
+    "winner": 0,
+    "rounds": 5,
+    "decisions": 30
+  },
+  {
+    "game": "G34",
+    "pair": 17,
+    "group": "B",
+    "prompt": "r3",
+    "seat": 1,
+    "deck_ids": [
+      "268ddf4d634178ff",
+      "3fec3658f9c645fe"
+    ],
+    "winner": 1,
+    "rounds": 4,
+    "decisions": 23
+  },
+  {
+    "game": "G35",
+    "pair": 18,
+    "group": "B",
+    "prompt": "r3",
+    "seat": 0,
+    "deck_ids": [
+      "e8b6e1f3b7de743a",
+      "0a7bcf459f6992ae"
+    ],
+    "winner": 0,
+    "rounds": 6,
+    "decisions": 36
+  },
+  {
+    "game": "G36",
+    "pair": 18,
+    "group": "B",
+    "prompt": "r3",
+    "seat": 1,
+    "deck_ids": [
+      "0a7bcf459f6992ae",
+      "e8b6e1f3b7de743a"
+    ],
+    "winner": 1,
+    "rounds": 5,
+    "decisions": 40
+  },
+  {
+    "game": "G37",
+    "pair": 19,
+    "group": "B",
+    "prompt": "r3",
+    "seat": 0,
+    "deck_ids": [
+      "af231053bb36ae5b",
+      "6a975f312e1918af"
+    ],
+    "winner": 0,
+    "rounds": 8,
+    "decisions": 43
+  },
+  {
+    "game": "G38",
+    "pair": 19,
+    "group": "B",
+    "prompt": "r3",
+    "seat": 1,
+    "deck_ids": [
+      "6a975f312e1918af",
+      "af231053bb36ae5b"
+    ],
+    "winner": 1,
+    "rounds": 7,
+    "decisions": 35
+  },
+  {
+    "game": "G39",
+    "pair": 20,
+    "group": "B",
+    "prompt": "r3",
+    "seat": 0,
+    "deck_ids": [
+      "4e499905464db4fc",
+      "d2646fb44aa7b50b"
+    ],
+    "winner": 0,
+    "rounds": 5,
+    "decisions": 28
+  },
+  {
+    "game": "G40",
+    "pair": 20,
+    "group": "B",
+    "prompt": "r3",
+    "seat": 1,
+    "deck_ids": [
+      "d2646fb44aa7b50b",
+      "4e499905464db4fc"
+    ],
+    "winner": 1,
+    "rounds": 5,
+    "decisions": 27
+  },
+  {
+    "game": "G41",
+    "pair": 21,
+    "group": "B",
+    "prompt": "r3",
+    "seat": 0,
+    "deck_ids": [
+      "5e7587fb44496280",
+      "218ce98a20a96a89"
+    ],
+    "winner": 0,
+    "rounds": 5,
+    "decisions": 37
+  },
+  {
+    "game": "G42",
+    "pair": 21,
+    "group": "B",
+    "prompt": "r3",
+    "seat": 1,
+    "deck_ids": [
+      "218ce98a20a96a89",
+      "5e7587fb44496280"
+    ],
+    "winner": 1,
+    "rounds": 7,
+    "decisions": 43
+  },
+  {
+    "game": "G43",
+    "pair": 22,
+    "group": "B",
+    "prompt": "r3",
+    "seat": 0,
+    "deck_ids": [
+      "83eaf5fa42a0ace1",
+      "9952527a423f3a6a"
+    ],
+    "winner": 0,
+    "rounds": 8,
+    "decisions": 52
+  },
+  {
+    "game": "G44",
+    "pair": 22,
+    "group": "B",
+    "prompt": "r3",
+    "seat": 1,
+    "deck_ids": [
+      "9952527a423f3a6a",
+      "83eaf5fa42a0ace1"
+    ],
+    "winner": 1,
+    "rounds": 5,
+    "decisions": 24
+  },
+  {
+    "game": "G45",
+    "pair": 23,
+    "group": "B",
+    "prompt": "r3",
+    "seat": 0,
+    "deck_ids": [
+      "08837a87de495378",
+      "30ead22b40207b52"
+    ],
+    "winner": 0,
+    "rounds": 8,
+    "decisions": 44
+  },
+  {
+    "game": "G46",
+    "pair": 23,
+    "group": "B",
+    "prompt": "r3",
+    "seat": 1,
+    "deck_ids": [
+      "30ead22b40207b52",
+      "08837a87de495378"
+    ],
+    "winner": 1,
+    "rounds": 7,
+    "decisions": 44
+  },
+  {
+    "game": "G47",
+    "pair": 24,
+    "group": "B",
+    "prompt": "r3",
+    "seat": 0,
+    "deck_ids": [
+      "630d23b0495d0659",
+      "67b20eabd2a281b6"
+    ],
+    "winner": 0,
+    "rounds": 10,
+    "decisions": 67
+  },
+  {
+    "game": "G48",
+    "pair": 24,
+    "group": "B",
+    "prompt": "r3",
+    "seat": 1,
+    "deck_ids": [
+      "67b20eabd2a281b6",
+      "630d23b0495d0659"
+    ],
+    "winner": 1,
+    "rounds": 9,
+    "decisions": 54
+  },
+  {
+    "game": "G49",
+    "pair": 25,
+    "group": "B",
+    "prompt": "r3",
+    "seat": 0,
+    "deck_ids": [
+      "157a7b3ccd5fd192",
+      "0a2a72a8a385e56c"
+    ],
+    "winner": 1,
+    "rounds": 6,
+    "decisions": 41
+  },
+  {
+    "game": "G50",
+    "pair": 25,
+    "group": "B",
+    "prompt": "r3",
+    "seat": 1,
+    "deck_ids": [
+      "0a2a72a8a385e56c",
+      "157a7b3ccd5fd192"
+    ],
+    "winner": 0,
+    "rounds": 5,
+    "decisions": 30
+  }
+]

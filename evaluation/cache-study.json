@@ -1,0 +1,27 @@
+{
+  "games": 50,
+  "steps": 1885,
+  "unit": "serialized Unicode characters, adjacent same-seat prompts, no reasoning",
+  "cases": {
+    "r3": {
+      "chars": 16506504,
+      "shared": 2241683,
+      "peak": 13273
+    },
+    "fixed": {
+      "chars": 17218384,
+      "shared": 8827429,
+      "peak": 13657
+    },
+    "session": {
+      "chars": 186283066,
+      "shared": 177176131,
+      "peak": 481525
+    },
+    "round": {
+      "chars": 42233983,
+      "shared": 33168893,
+      "peak": 81436
+    }
+  }
+}
