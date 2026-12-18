@@ -82,7 +82,21 @@ class Run:
             meta.update(prompt_utf8=len(compact(prompt).encode()),
                         prompt_sha256=sha256(compact(body).encode()).hexdigest())
             return parse_choice(compact({"action": default}), len(actions)), "mock"
-        index = self.budget.ask(self.send, body, len(actions), meta, self.args.prompt_version == "teacher-7.2-r5")
+        def send_recorded(request):
+            response = self.send(request)
+            choices = response.get("choices") if isinstance(response, dict) else None
+            first = choices[0] if isinstance(choices, list) and choices else None
+            msg = first.get("message") if isinstance(first, dict) else None
+            fields = {k: msg[k] for k in ("reasoning_content", "reasoning")
+                      if isinstance(msg, dict) and isinstance(msg.get(k), str) and msg[k].strip()}
+            if fields:
+                # Separate local provider output from training rows and review exports.
+                key = {k: meta[k] for k in ("game", "seat", "step", "request")}
+                with (self.directory / "provider-private.jsonl").open("a", encoding="utf8") as out:
+                    out.write(compact(dict(key, fields=fields)) + "\n")
+            return response
+
+        index = self.budget.ask(send_recorded, body, len(actions), meta, self.args.prompt_version == "teacher-7.2-r5")
         if self.args.retry and self.mode == "api":
             retries = []
             for _ in range(2):
@@ -93,7 +107,7 @@ class Run:
                 retries.append({k:meta.pop(k) for k in ("request","usage","error","reserved","latency_ms") if k in meta})
                 time.sleep(3)
                 self.budget.halted = ""
-                index = self.budget.ask(self.send, body, len(actions), meta, self.args.prompt_version == "teacher-7.2-r5")
+                index = self.budget.ask(send_recorded, body, len(actions), meta, self.args.prompt_version == "teacher-7.2-r5")
             if retries:
                 meta["retries"] = retries
             if index is None:
@@ -131,6 +145,9 @@ class Seat(Baseline):
             self.errors.append((self.seat, type(exc).__name__))
             return ActionResponse()
 
+    def add_visible_fields(self, row, own):
+        pass
+
     def act(self, req):
         moves = []
         for i, action in enumerate(req.action):
@@ -140,6 +157,7 @@ class Seat(Baseline):
                 moves.append(dict(engine_index=i, action=data))
         obs = player_view(self.latest, self.seat)
         row = observe(self.seat, obs, moves, self.past)
+        self.add_visible_fields(row, obs["player"][self.seat])
         if self.previous is not None:
             self.previous["next_public_count"] = obs["player"][1-self.seat]["hand_count"]
         if held_in(row, self.run.args.exclude):

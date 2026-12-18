@@ -1,0 +1,47 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>七圣召唤 · 对局回放</title>
+<style>
+body{margin:0;background:#060d16;color:#fff;display:grid;place-items:center;height:100vh;font:1.15vw system-ui}
+main{position:relative;width:min(100vw,177.777vh);aspect-ratio:16/9;background:radial-gradient(ellipse,#245051,#0b202f)}
+gi-tcg-standalone-chessboard{display:block;width:100%;height:93%;pointer-events:none}
+header,footer{height:7%;display:flex;align-items:center;justify-content:space-evenly;background:#102434;color:#f6da9d}
+footer{position:absolute;bottom:0;width:100%;background:#081422ec}
+input{width:32%;accent-color:#f4d390}
+button,select{color:white;font:inherit;border:none;background:#29455b;padding:.25em .7em;border-radius:.4em;cursor:pointer}
+.clean{cursor:none}.clean footer{display:none}
+</style>
+<main><header>正在加载 Piovium 棋盘…</header><gi-tcg-standalone-chessboard></gi-tcg-standalone-chessboard>
+<footer><button id="play">播放</button><input type="range" min="0" value="0"><span></span>
+<select><option value="3000">3 秒</option><option value="2000">2 秒</option><option value="1000">1 秒</option><option value="500">0.5 秒</option></select>
+<button id="hide">隐藏 H</button><button id="full">全屏 F</button></footer></main>
+<script type="module">
+const $=s=>document.querySelector(s), board=$('gi-tcg-standalone-chessboard')
+try{
+ await import('./ui.js')
+ const {agents,frames}=await (await fetch('./board.json')).json()
+ const slider=$('input'), play=$('#play'), last=frames.length-1
+ let pos=0,timer
+ slider.max=last
+ function show(i){
+   pos=Math.min(last,Math.max(0,i))
+   const {caption:c,...state}=frames[pos]
+   board.state=state
+   slider.value=pos
+   $('span').textContent=(pos+1)+' / '+frames.length
+   $('header').textContent='上方 '+agents[1]+'　·　下方 '+agents[0]+'　　　　第 '+c.round+' 回合　 /　'+(agents[c.seat]??'平局')+'　'+c.label
+   if(pos===last)stop()
+ }
+ function stop(){clearInterval(timer);timer=null;play.textContent='播放'}
+ function start(){if(pos===last)show(0);timer=setInterval(()=>show(pos+1),+$('select').value);play.textContent='暂停'}
+ play.onclick=()=>timer?stop():start()
+ $('select').onchange=()=>{if(timer){stop();start()}}
+ slider.oninput=()=>{stop();show(+slider.value)}
+ $('#hide').onclick=()=>document.body.classList.toggle('clean')
+ $('#full').onclick=()=>document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen()
+ document.onkeydown=e=>{
+   const action={Space:play,KeyH:$('#hide'),KeyF:$('#full')}[e.code]
+   if(action){e.preventDefault();action.click()}
+   if(['ArrowLeft','ArrowRight','Home'].includes(e.code)){e.preventDefault();stop();show(e.code==='Home'?0:pos+(e.code==='ArrowLeft'?-1:1))}
+ }
+ show(0)
+}catch(e){$('header').textContent='加载失败 '+e;console.error(e)}
+</script></html>

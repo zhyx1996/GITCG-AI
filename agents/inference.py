@@ -1,0 +1,40 @@
+"""Stateless JSON-lines inference for a future UI adapter. No game or network access."""
+import json
+import sys
+import torch
+from nextgen.catalog import Catalog
+from nextgen.features import batch
+from nextgen.policy import Policy
+from nextgen.sampling import choose
+
+VERSION='gitcg-visible-v1'
+
+class Inference:
+    def __init__(self,seed=42):
+        torch.set_num_threads(2)
+        with torch.random.fork_rng():
+            torch.manual_seed(seed)
+            self.policy=Policy().eval().requires_grad_(False)
+        self.catalog=Catalog()
+        self.rng=torch.Generator().manual_seed(seed)
+
+    @torch.inference_mode()
+    def decide(self,request):
+        if request['schema']!=VERSION:raise ValueError('schema')
+        row=request['row']
+        if not row['legal_actions'] or any(k in row for k in ('outcome','chosen','provenance','next_public_count')):
+            raise ValueError('not a decision')
+        for e in row['entities']:
+            if e['side']=='opponent' and (e['kind']=='hand_card' or
+                    any(k.startswith('dice_') and k!='dice_count' for k in e['features'])):
+                raise ValueError('opponent private information')
+        x=batch([row],self.catalog)
+        logits=self.policy(**x)[0]
+        idx,_=choose(logits,x['act_keep'],top_p=.8,generator=self.rng)
+        return dict(schema=VERSION,request_id=request['request_id'],action=idx.item(),trained=False)
+
+if __name__=='__main__':
+    engine=Inference()
+    for line in sys.stdin:
+        try: print(json.dumps(engine.decide(json.loads(line))),flush=True)
+        except Exception as ex:print(json.dumps(dict(error=type(ex).__name__)),flush=True)

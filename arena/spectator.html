@@ -1,0 +1,81 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>七圣召唤 · 对局回放</title>
+<style>
+body{margin:0;background:#060d16;color:#fff;display:grid;place-items:center;height:100vh;font:1.15vw system-ui}
+main{position:relative;width:min(100vw,177.777vh);aspect-ratio:16/9;background:radial-gradient(ellipse,#245051,#0b202f)}
+article{display:block;width:100%;height:93%;}
+header,footer{height:7%;display:flex;align-items:center;justify-content:space-evenly;background:#102434;color:#f6da9d}
+footer{position:absolute;bottom:0;width:100%;background:#081422ec}
+input{width:32%;accent-color:#f4d390}
+button,select{color:white;font:inherit;border:none;background:#29455b;padding:.25em .7em;border-radius:.4em;cursor:pointer}
+.clean{cursor:none}.clean footer{display:none}
+</style>
+<main><header>正在加载 Piovium 棋盘…</header><article></article>
+<footer><button id="play">播放</button><input type="range" min="0" value="0"><span></span>
+<select><option value="3000">3 秒</option><option value="2000">2 秒</option><option value="1000">1 秒</option><option value="500">0.5 秒</option></select>
+<button id="hide">隐藏 H</button><button id="full">全屏 F</button></footer></main>
+<script type="module">
+const $=s=>document.querySelector(s), board=$('article')
+try{
+
+ const {agents,events,chapters}=await (await fetch('./events.json')).json()
+ const {createClient}=await import('./ui.js')
+ const io=createClient(board,0,{disableAction:true,locale:()=> 'zh-CN'})
+ const opp=io.oppController.open()
+ const slider=$('input'), play=$('#play'), last=chapters.length-1
+ let pos=0,cursor=0,playing=false,busy=false,seek=null
+ slider.max=last
+ function caption(){
+   const c=chapters[pos]
+   slider.value=pos
+   $('span').textContent=(pos+1)+' / '+chapters.length
+   $('header').textContent='上方 '+agents[1]+'　·　下方 '+agents[0]+'　　　'+(c.round?'第 '+c.round+' 回合':'准备阶段')+'　 /　'+('seat' in c?(agents[c.seat]??'平局')+'　':'')+c.label
+ }
+ async function send(index,jump=false){
+   const event=structuredClone(events[index])
+   if(jump)event.mutation=[]
+   opp.notify(event)
+   await io.notify(event)
+   board.dataset.event=index
+ }
+ function stop(){playing=false;play.textContent='播放'}
+ async function pump(){
+   if(busy)return
+   busy=true
+   try{
+     while(seek!==null||playing){
+       if(seek!==null){
+         pos=seek;seek=null;cursor=chapters[pos].end
+         caption()
+         await send(cursor-1,true)
+         continue
+       }
+       if(pos===last){stop();break}
+       if(cursor===chapters[pos].end){
+         await new Promise(resolve=>setTimeout(resolve,+$('select').value))
+         if(!playing||seek!==null)continue
+       }
+       if(cursor<chapters[pos+1].end){
+         await send(cursor++)
+       }
+       if(cursor>=chapters[pos+1].end){pos++;caption()}
+     }
+   }catch(e){stop();$('header').textContent='回放异常 '+e;console.error(e)}
+   finally{busy=false}
+ }
+ function show(i){stop();seek=Math.min(last,Math.max(0,i));pump()}
+ play.onclick=()=>{
+   if(playing)return stop()
+   if(pos===last)seek=0
+   playing=true;play.textContent='暂停';pump()
+ }
+ slider.oninput=()=>{stop();show(+slider.value)}
+ $('#hide').onclick=()=>document.body.classList.toggle('clean')
+ $('#full').onclick=()=>document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen()
+ document.onkeydown=e=>{
+   const action={Space:play,KeyH:$('#hide'),KeyF:$('#full')}[e.code]
+   if(action){e.preventDefault();action.click()}
+   if(['ArrowLeft','ArrowRight','Home'].includes(e.code)){e.preventDefault();stop();show(e.code==='Home'?0:pos+(e.code==='ArrowLeft'?-1:1))}
+ }
+ show(0)
+}catch(e){$('header').textContent='加载失败 '+e;console.error(e)}
+</script></html>

@@ -125,7 +125,10 @@ class TeacherTests(unittest.TestCase):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 calls.append((self.path, self.headers.get("Authorization"), body))
                 answer = '{"action":100000}' if len(calls) == 1 else '{"action":0}'
-                payload = compact(reply(answer)).encode()
+                result = reply(answer)
+                if len(calls) == 2:
+                    result["choices"][0]["message"]["reasoning_content"] = "test-provider-field"
+                payload = compact(result).encode()
                 self.send_response(200)
                 self.send_header("Content-Length", str(len(payload)))
                 self.end_headers()
@@ -142,6 +145,12 @@ class TeacherTests(unittest.TestCase):
             finally:
                 server.shutdown()
                 thread.join()
+            private = (path/"provider-private.jsonl").read_text("utf8").splitlines()
+            self.assertEqual(len(private), 1)
+            self.assertEqual(json.loads(private[0])["request"], 2)
+            for f in path.glob("*"):
+                if f.name != "provider-private.jsonl":
+                    self.assertNotIn("test-provider-field", f.read_text("utf8"))
             self.assertEqual(len(calls), 3)
             self.assertTrue(all(p == "/v1/chat/completions" and auth is None for p,auth,b in calls))
             self.assertEqual(report["games"][0]["status"], "FINISHED")

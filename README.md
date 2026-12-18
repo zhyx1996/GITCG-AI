@@ -2,7 +2,7 @@
 
 基于 [Piovium](https://github.com/piovium/genius-invokation) 的无界面对战、教师决策采集和实体 Transformer 实验。使用 `gitcg==0.22.1` 和规则 7.2。只处理模拟器的行动选择，不连接游戏客户端。仓库不包含正式训练权重。
 
-**直接阅读**　[50 局复盘与评测](evaluation/README.md) · [卡组数据](data/arena/import.json) · [第三方来源](NOTICE.md)
+**直接阅读**　[六类 AI 对战与模拟器回放](agents/README.md) ·　[50 局复盘与评测](evaluation/README.md) · [卡组数据](data/arena/import.json) · [第三方来源](NOTICE.md)
 
 ## 快速开始
 
@@ -53,3 +53,7 @@ r3 为默认规则提示，r4 使用固定系统前缀，r5 同时返回动作�
 ## 复现范围
 
 公开数据只保留评测所需的动作摘要、牌组标识和事后解释，未附完整局面、接口请求、内部推理或终局训练样本。交换座位时仍会独立洗牌。模型服务、路由和随机性会影响结果，无法逐步重现远程教师回答。
+
+### 本地教师响应记录
+
+API 返回非空文本字段 `reasoning_content` 或 `reasoning` 时，采集器会在运行目录单独写入 `provider-private.jsonl`，以 game、seat、step、request 关联。该文件可能含敏感信息，已加入 Git 忽略列表，不要随运行目录上传。没有返回这些字段时不会补写。文件内容不进入训练行或复盘导出。

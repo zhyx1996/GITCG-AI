@@ -28,3 +28,5 @@ checkpoints/
 *.jsonl
 !data/arena/decks.jsonl
 !evaluation/decisions.jsonl
+
+provider-private.jsonl
