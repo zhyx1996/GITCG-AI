@@ -12,26 +12,38 @@ from bridge import require
 from .view import compact
 
 
-def parse_choice(text, count, reason_log=None):
+def parse_choice(text, count, reason_log=None, plans=None):
     fields = {"action"} if reason_log is None else {"action", "reason"}
+    optional = set() if plans is None else {"strategy", "round_plan"}
     def unique(pairs):
-        require(len(pairs) == len(fields) and len(dict(pairs)) == len(fields), "duplicate or missing field")
+        require(len(dict(pairs)) == len(pairs), "duplicate field")
         return dict(pairs)
-    require(type(text) is str and len(text) <= 512, "invalid response length")
+    require(type(text) is str and len(text) <= (2048 if optional else 512), "invalid response length")
     obj = json.loads(text, object_pairs_hook=unique)
-    require(type(obj) is dict and set(obj) == fields, "expected action only")
+    require(type(obj) is dict and fields <= set(obj) <= fields | optional, "unexpected fields")
     index = obj["action"]
     require(type(index) is int and 0 <= index < count, "invalid local action")
     if reason_log is not None:
         reason = obj["reason"]
         require(type(reason) is str and 0 < len(reason.strip()) <= 60 and len(reason.splitlines()) == 1
                 and not any(c in reason for c in "<>") and any("一" <= c <= "龥" for c in reason), "bad purpose")
-        reason_log.update(reason=reason.strip(),reason_source="decision")
+        updates = {}
+        if plans is not None:
+            for key in ("strategy", "round_plan"):
+                value = obj.get(key, plans.get(key))
+                require(isinstance(value, str) and 0 < len(value.strip()) <= 100
+                        and value.isprintable() and not any(c in value for c in "<>"), "bad plan")
+                if key in obj:
+                    updates[key] = value.strip()
+        reason_log.update(reason=reason.strip(),reason_source="decision", **updates)
     return index
 
 
-def request_body(model, messages, output, no_thinking=False):
+def request_body(model, messages, output, no_thinking=False, reasoning_effort=None):
     body = {"model": model, "messages": messages, "max_tokens": output, "stream": False}
+    if reasoning_effort is not None:
+        require(not no_thinking and reasoning_effort in ("low", "high"), "invalid reasoning effort")
+        body["reasoning_effort"] = reasoning_effort
     if no_thinking:
         body.update(thinking={"type": "disabled"}, reasoning_effort="none")
     return body
@@ -76,7 +88,7 @@ class Budget:
     failures: int = 0
     halted: str = ""
 
-    def ask(self, send, body, count, log, with_reason=False):
+    def ask(self, send, body, count, log, with_reason=False, plans=None):
         # Input accounting varies between providers. Reserve UTF-8 bytes plus room for
         # chat formatting, reconcile with returned usage, and halt on ambiguous charges.
         size = len(compact(body["messages"]).encode())
@@ -122,7 +134,7 @@ class Budget:
             try:
                 reply = data["choices"][0]
                 require(reply.get("finish_reason") in ("stop", None), "incomplete response")
-                return parse_choice(reply["message"]["content"], count, log if with_reason else None)
+                return parse_choice(reply["message"]["content"], count, log if with_reason else None, plans)
             except (AttributeError, TypeError, KeyError, IndexError, ValueError):
                 self.failures += 1
                 log["error"] = "invalid_response"

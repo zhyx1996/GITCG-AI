@@ -16,12 +16,12 @@ class ArenaTest(unittest.TestCase):
             def log_message(self,*a): pass
             def do_POST(self):
                 body=json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-                msg=json.loads(body['messages'][1]['content'])
+                msg=json.loads(body['messages'][-1]['content'])
                 assert '骰子' not in msg['队伍']['opponent']
                 assert all(e[1]!='opponent' or e[2]!='hand_card' for e in msg['实体[编号,方,类型,定义,属性]'])
                 choices=next(v for k,v in msg.items() if k.startswith('候选'))
                 i=next((c[0] for c in choices if c[1]=='use_skill'),0)
-                response=dict(choices=[dict(message=dict(content=json.dumps(dict(action=i,reason='测试接口'))),
+                response=dict(choices=[dict(message=dict(content=json.dumps(dict(action=i,reason='测试接口',strategy='测试',round_plan='进攻'))),
                                             finish_reason='stop')],usage=dict(prompt_tokens=99,completion_tokens=10,total_tokens=109))
                 self.send_response(200)
                 self.end_headers()
@@ -38,6 +38,13 @@ class ArenaTest(unittest.TestCase):
                 server.shutdown()
                 th.join()
             self.assertGreater(result['methods'][0]['teacher'],0)
+            from teacher.archive import build
+            archive = Path(tmp)/"archive"
+            build([out, out], archive)
+            rows = [json.loads(line) for line in (archive/"candidates.jsonl").read_bytes().splitlines()]
+            self.assertEqual(len(rows), result["methods"][0]["teacher"])
+            self.assertTrue(all(r["provenance"]["seat"] == 0 and len(r["legal_actions"]) > 1 for r in rows))
+            self.assertNotIn("测试接口", (archive/"candidates.jsonl").read_text("utf8"))
             frames=(out/'index.html').read_text('utf8').split('const {frames,report}=')[1].split(', $=')[0]
             self.assertEqual(len(json.loads(frames)['frames']),result['steps']+1)
             for word in ['hand_card','测试接口','dice_omni','used_dice','legal_actions']:

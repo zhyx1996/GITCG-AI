@@ -18,7 +18,8 @@ from bridge import require, response_for
 from nextgen.features import WINDOW, memory_event, observe
 from .client import Budget, Chat, parse_choice, request_body
 from .flash import Meter, spent
-from .view import VERSION, compact, load_cards, messages, public_events
+from .view import VERSION, R6, compact, load_cards, messages, public_events
+from .session import Session
 
 
 def rule(actions):
@@ -55,6 +56,7 @@ class Run:
         self.sampler = random.Random(args.seed ^ 0x71C6)
         self.budget = Budget(args.max_calls, args.token_budget, args.output_tokens)
         self.events = []
+        self.sessions = [Session(), Session()]
         self.audit = (directory/"actions.jsonl").open("x", encoding="utf8")
 
     def log(self, event):
@@ -74,16 +76,29 @@ class Run:
         if self.sampler.random() >= self.args.rate:
             return default, "sample_skip"
         prompt = messages(row, events, self.cards, flags, self.args.prompt_version)
-        body = request_body(self.args.model, prompt, self.args.output_tokens, self.args.no_thinking)
+        session = self.sessions[meta["seat"]] if self.args.prompt_version == R6 else None
+        if session:
+            prompt = session.prepare(prompt, meta)
+        effort = self.args.reasoning_effort
+        if effort == "adaptive":
+            effort = "low" if "round_plan" in session.plans else "high"
+        body = request_body(self.args.model, prompt, self.args.output_tokens, self.args.no_thinking, effort)
+        if effort:
+            meta["requested_effort"] = effort
         if self.mode == "mock":
             if not (self.directory/"example-request.json").exists():
                 (self.directory/"example-request.json").write_text(
                     json.dumps(body, ensure_ascii=False, indent=2), encoding="utf8")
             meta.update(prompt_utf8=len(compact(prompt).encode()),
                         prompt_sha256=sha256(compact(body).encode()).hexdigest())
+            if session:
+                meta.update(strategy="模拟对局", round_plan="按基线行动", reason="离线验证")
+                meta.update(session.accept(prompt, meta, default))
             return parse_choice(compact({"action": default}), len(actions)), "mock"
         def send_recorded(request):
             response = self.send(request)
+            if isinstance(response, dict) and isinstance(response.get("model"), str):
+                meta["response_model"] = response["model"][:128]
             choices = response.get("choices") if isinstance(response, dict) else None
             first = choices[0] if isinstance(choices, list) and choices else None
             msg = first.get("message") if isinstance(first, dict) else None
@@ -96,7 +111,11 @@ class Run:
                     out.write(compact(dict(key, fields=fields)) + "\n")
             return response
 
-        index = self.budget.ask(send_recorded, body, len(actions), meta, self.args.prompt_version == "teacher-7.2-r5")
+        def ask():
+            return self.budget.ask(send_recorded, body, len(actions), meta,
+                                   self.args.prompt_version in ("teacher-7.2-r5", R6),
+                                   session.plans if session else None)
+        index = ask()
         if self.args.retry and self.mode == "api":
             retries = []
             for _ in range(2):
@@ -107,13 +126,15 @@ class Run:
                 retries.append({k:meta.pop(k) for k in ("request","usage","error","reserved","latency_ms") if k in meta})
                 time.sleep(3)
                 self.budget.halted = ""
-                index = self.budget.ask(send_recorded, body, len(actions), meta, self.args.prompt_version == "teacher-7.2-r5")
+                index = ask()
             if retries:
                 meta["retries"] = retries
             if index is None:
                 self.budget.halted = self.budget.halted or "unresolved"
         if index is None:
             return default, "failed" if "error" in meta else "budget_skip"
+        if session:
+            meta.update(session.accept(prompt, meta, index))
         return index, "teacher"
 
 
@@ -234,7 +255,7 @@ def collect(args):
     report = dict(mode=args.mode, run=prefix, rules=RULES, gitcg=ENGINE, prompt_version=args.prompt_version,
                   model=args.model, strategy=args.strategy, exclude=sorted(args.exclude), games=[],
                   rate=args.rate, side=args.side, requested_games=args.games, version=args.version,
-                  no_thinking=args.no_thinking)
+                  no_thinking=args.no_thinking, reasoning_effort=args.reasoning_effort)
     try:
         for n in range(args.games):
             if n % 2 == 0:
@@ -278,14 +299,22 @@ def arguments(argv=None):
     p.add_argument("--model")
     p.add_argument("--retry", action="store_true", help="Retry selected errors twice")
     p.add_argument("--reference-budget", type=int, choices=range(1,1001), metavar="USD", help="Optional cumulative estimate at reference rates")
-    p.add_argument("--prompt-version", choices=[VERSION,"teacher-7.2-r4","teacher-7.2-r5"], default=VERSION)
-    p.add_argument("--no-thinking", action="store_true", help="Explicitly disable reasoning")
+    p.add_argument("--prompt-version", choices=[VERSION,"teacher-7.2-r4","teacher-7.2-r5",R6], default=VERSION)
+    thinking = p.add_mutually_exclusive_group()
+    thinking.add_argument("--no-thinking", action="store_true", help="Explicitly disable reasoning")
+    thinking.add_argument("--reasoning-effort", choices=["low", "high", "adaptive"])
     p.add_argument("--route", choices=["proxy", "direct"], default="proxy")
     p.add_argument("--max-calls", type=int, default=0)
     p.add_argument("--token-budget", type=int, default=0)
-    p.add_argument("--output-tokens", type=int, default=128)
+    p.add_argument("--output-tokens", type=int)
     p.add_argument("--timeout", type=float, default=45.)
     a = p.parse_args(argv)
+    if a.reasoning_effort == "adaptive" and a.prompt_version != R6:
+        p.error("adaptive requires teacher-7.2-r6")
+    if a.prompt_version == R6 and not a.no_thinking and not a.reasoning_effort:
+        a.reasoning_effort = "adaptive"
+    if a.output_tokens is None:
+        a.output_tokens = 512 if a.prompt_version == R6 else 128
     if not (0 < a.rate <= 1 and 1 <= a.games <= 1000 and 0 < a.seed < 2**31-a.games and a.output_tokens > 0
             and math.isfinite(a.timeout) and a.timeout > 0):
         p.error("invalid games, seed, output limit or timeout")

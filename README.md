@@ -48,7 +48,9 @@ python -m teacher.verify runs/teacher/mock-RUN_ID
 
 远程调用需显式选择 `--mode api`，提供 `--endpoint`、`--model`、`--max-calls` 和 `--token-budget`。远端使用 HTTPS 和进程环境变量 `GITCG_TEACHER_KEY`。默认沿用环境代理，`--route direct` 直连。回环接口不发送该密钥。请求会把当前玩家可见信息发送给所选服务，可能计费。
 
-r3 为默认规则提示，r4 使用固定系统前缀，r5 同时返回动作和一句中文目的。详见 [提示词构造](teacher/view.py) 与 [规则摘要](teacher/rules.py)。可选 `--retry` 允许特定错误原步重试两次。可选 `--reference-budget` 按每百万输入 0.30、输出 1.20 美元估算跨进程用量，账本位于被忽略的运行目录，无法代替服务商限额。不要把双方审计日志直接用作模型输入。
+采集器的 r3 为默认规则提示，r4 使用固定系统前缀，r5 同时返回动作和一句中文目的。详见 [提示词构造](teacher/view.py) 与 [规则摘要](teacher/rules.py)。可选 `--retry` 允许特定错误原步重试两次。可选 `--reference-budget` 按每百万输入 0.30、输出 1.20 美元估算跨进程用量，账本位于被忽略的运行目录，无法代替服务商限额。不要把双方审计日志直接用作模型输入。
+
+竞技场默认 r6，可在 `--api` 后加 `--prompt-version teacher-7.2-r5` 切回。用 `python -m teacher.collect --prompt-version teacher-7.2-r6 --strategy all --side both` 离线检查两席流程。r6 每次只选最新候选中的一步。每席独立保存整局战略和回合计划，换回合清空回合计划。连续决策追加已验证的动作、目的与最新可见局势，对方行动、跳过决策或换回合后重开对话。原始推理不回传。多轮输入按完整消息计预算。计划和序列编号仅写入审计及来源信息，自博弈无需教师计划。
 
 ## 复现范围
 

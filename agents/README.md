@@ -20,11 +20,15 @@ python -m arena.showcase
 | dstcg | [牌圣 2.4.0](https://github.com/babalae/bettergi-scripts-list/tree/67812d0863ca7a414d8ff943a4059f06e12fefbe/repo/js/DSTCG)，提瓦特钓鱼玳师。使用原始向量函数、MLP 参数、专家评分和选择逻辑。候选由 Piovium 提供，伤害、反应、手牌价值、威胁和场上状态特征由适配器近似计算，无法保证与原版完全一致。 |
 | bench | [GITCG-Bench](https://huggingface.co/datasets/Meowrium/GITCG-Bench-20261129) 标注 AGPL-3.0。采用 Qwen3.8 Flash d2 r1 通用计划 d1e9283f90bb（班尼特、刻晴、可莉）。解释器按步检查 28 条规则与 5 个意图，威胁和斩杀为估算，未复刻原版预测、采样、意图持续状态及对手专用分支。原计划按 4.0 生成，实际执行 7.2。 |
 | transformer | 仅推理。固定种子初始化，冻结参数，Top-p 0.8，无训练权重。 |
-| llm | 显式配置兼容 Chat Completions 的服务。每个多选行动请求一次，默认 r5 同步简短目的。预算耗尽或非法响应后中止，不冒充教师。 |
+| llm | 显式配置兼容 Chat Completions 的服务。每个多选行动请求一次，默认 r6 维护整局战略、回合计划和本方连续行动对话。预算耗尽或非法响应重试未解决时中止。 |
 
 主接口是行动选择，唯一合法动作直接通过。除上面明确写出的专用回调，非行动阶段沿用基线，包括额外选择和被击倒后选择出战等。骰子付款由桥接层确定。六类策略均不能读取另一座位的私有牌面。模拟器独立处理效果与终局，UI 不参与策略执行。
 
 ## API 对战
+
+在 `--api` 后使用 `--reasoning-effort low` 或 `--reasoning-effort high` 固定推理强度。r6 默认使用 `adaptive`，每席每回合首次制定计划请求 high，之后沿用或修订时请求 low。采集器也支持这些选项，与 `--no-thinking` 互斥。日志中的 `requested_effort` 只记录请求值，实际支持情况取决于上游。
+
+用 `python -m teacher.archive runs/teacher runs/matches/magpie-r6-dstcg --out runs/teacher-candidates` 汇总已完局的本地教师样本。输入目录只选可信真实对局，评测保留集单独存放。仅取 API 教师的多选决策。清单保存牌组与来源，样本按整局散列分组，权重暂统一为 1。正式使用前仍需按牌表和衍生定义过滤留出卡、划分训练与测试，并按来源设置权重。
 
 下方示例为占位地址，实际服务可能产生费用。--api 之后的参数传给教师采集器。远端密钥只用进程环境变量 GITCG_TEACHER_KEY。回环 HTTP 不携带该密钥。
 

@@ -8,6 +8,7 @@ from bridge import ELEMENTS, require
 
 CARDS = Path(__file__).with_name("cards.json")
 VERSION = "teacher-7.2-r3"
+R6 = "teacher-7.2-r6"
 SYSTEM = """你是七圣召唤7.2行动玩家，目标是整局获胜。只按给出的当前视角和合法动作选择一步。
 考虑斩杀、元素反应、站位、资源、抢先手与后续回合。对手手牌内容和骰色未知。历史只列最近公开事件，可能不完整。
 实体编号仅本步有效。字典按卡牌/角色/技能定义编号查询。切人目标或技能主伤害目标见目标列。
@@ -84,14 +85,21 @@ def messages(row, events, cards, legend_used, version=VERSION):
                "定义": {str(k): cards.get(str(k), "未知") for k in sorted(used)},
                "候选[编号,动作,来源,目标,定义,元素,费用,快速,实付骰]": options}
     system = SYSTEM if version == "teacher-7.2-r1" else SYSTEM + RULES_HINT
-    if version in (VERSION, "teacher-7.2-r4", "teacher-7.2-r5"):
+    if version in (VERSION, "teacher-7.2-r4", "teacher-7.2-r5", R6):
         from .rules import enrich, RULES
         enrich(content, cards)
-        if version in ("teacher-7.2-r4", "teacher-7.2-r5"):
+        if version in ("teacher-7.2-r4", "teacher-7.2-r5", R6):
             from .cache_study import stable_prompt
             prompt = stable_prompt(content)
-            if version == "teacher-7.2-r5":
+            if version in ("teacher-7.2-r5", R6):
                 text = prompt[0]["content"].replace(SYSTEM, SYSTEM.rsplit("\n",1)[0]).replace("只输出动作JSON。","")
+                if version == R6:
+                    prompt[0]["content"] = text.replace("抢先手", "控制行动节奏与先后手") + """
+先规划本回合路线，留意部署顺序、角色取舍和后手展开的价值。先手并非总有利，按最新局势修正计划。
+最新局势已包含此前行动的结算。只选最新候选中的一步。只返回 JSON：
+{"action":整数,"reason":"一句中文目的，限60字","strategy":"整局战略","round_plan":"本回合计划"}
+两项计划各限100字单行，缺失时补齐，沿用时可省略。只写目标，不写推理过程。"""
+                    return prompt
                 prompt[0]["content"] = text + '\n只返回 {"action":整数,"reason":"一句简短中文目的"}。action用候选编号，reason限60字，只说明该动作希望带来的可见战术收益或取舍，不要推理过程，不假设对手暗牌。'
             return prompt
         system += RULES

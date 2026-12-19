@@ -24,6 +24,71 @@ def reply(text, usage=151):
 
 
 class TeacherTests(unittest.TestCase):
+    def test_effort(self):
+        from .client import request_body
+        self.assertEqual(arguments(["--prompt-version","teacher-7.2-r6"]).reasoning_effort, "adaptive")
+        self.assertIsNone(arguments(["--prompt-version","teacher-7.2-r6","--no-thinking"]).reasoning_effort)
+        for level in ("low", "high"):
+            args = arguments(["--reasoning-effort", level])
+            body = request_body("mock", [], 512, args.no_thinking, args.reasoning_effort)
+            self.assertEqual(body["reasoning_effort"], level)
+            self.assertNotIn("thinking", body)
+        with patch("sys.stderr"), self.assertRaises(SystemExit):
+            arguments(["--no-thinking", "--reasoning-effort", "low"])
+
+    def test_r6_plans(self):
+        plans = dict(strategy="保护核心", round_plan="留后手")
+        choice = dict(action=1, reason="保留资源")
+        self.assertEqual(parse_choice(compact(choice), 2, {}, plans), 1)
+        for invalid in [choice, dict(choice, **plans, extra=0), dict(choice, **plans, action_id=1),
+                        {**choice, **plans, "action":2}, {**choice, **plans, "strategy":"a"*101}]:
+            log = {}
+            with self.assertRaises(ValueError):
+                parse_choice(compact(invalid), 2, log, {})
+            self.assertFalse(log)
+
+    def test_r6_session(self):
+        from .session import Session
+        session = Session()
+        prompt = [dict(role="system", content="rules"),
+                  dict(role="user", content=compact({"候选[]":[[0,"switch",1,[2],None]]}))]
+        meta = dict(game="one", seat=0, step=0, round=1, reason="保护核心",
+                    strategy="反击", round_plan="保留资源", reasoning_content="private")
+        first = session.prepare(prompt, meta)
+        session.accept(first, meta, 0)
+        meta.update(step=1)
+        second = session.prepare(prompt, meta)
+        self.assertEqual(second[:2], first)
+        self.assertNotIn("private", compact(second))
+        self.assertEqual(json.loads(second[-1]["content"])["上步已执行"]["verb"], "switch")
+        session.accept(second, meta, 0)
+        for change, expected in [
+                (dict(step=3), dict(strategy="反击", round_plan="保留资源")),
+                (dict(step=4, round=2), dict(strategy="反击")),
+                (dict(game="two", step=0), {}),
+                (dict(seat=1, step=1), {})]:
+            meta.update(change)
+            current = session.prepare(prompt, meta)
+            self.assertEqual(len(current), 2)
+            self.assertEqual(json.loads(current[-1]["content"])["已有计划"], expected)
+            session.accept(current, meta, 0)
+
+    def test_r6_both_seats(self):
+        with tempfile.TemporaryDirectory() as tmp, patch("builtins.print"):
+            path, report = collect(arguments(["--out",tmp,"--prompt-version","teacher-7.2-r6",
+                                              "--side","both","--strategy","all","--games","2",
+                                              "--reasoning-effort","adaptive"]))
+            rows = list(verified_rows(path))
+            seen = set()
+            for row in rows:
+                meta = row["provenance"]
+                key = meta["game"], meta["seat"], meta["round"]
+                self.assertEqual(meta["requested_effort"], "low" if key in seen else "high")
+                seen.add(key)
+            self.assertEqual({row["provenance"]["seat"] for row in rows}, {0,1})
+            self.assertTrue(any(row["provenance"]["sequence_step"] for row in rows))
+            self.assertEqual(len(report["games"]), 2)
+
     def test_flash_meter(self):
         from pathlib import Path
         from .flash import Meter, spent

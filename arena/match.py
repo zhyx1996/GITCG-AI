@@ -143,7 +143,7 @@ def match(names,decks,seed,out,api=None):
     with ExitStack() as stack:
         if 'llm' in names:
             if not api:raise ValueError('explicit endpoint, model and budgets required')
-            args=arguments(['--strategy','all','--prompt-version','teacher-7.2-r5']+api)
+            args=arguments(['--strategy','all','--prompt-version','teacher-7.2-r6']+api)
             if args.mode!='api' or args.strategy!='all' or args.rate!=1:
                 raise ValueError('API must cover all multi-choice actions')
             client=Chat(args.endpoint,args.route,args.timeout)
