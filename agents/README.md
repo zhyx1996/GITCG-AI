@@ -1,4 +1,4 @@
-# 六类行动策略与公开回放
+# 七类行动策略与公开回放
 
 从仓库根目录运行。先按[主文档](../README.md)安装 Python 依赖并运行资源准备。使用 BetterGI 策略需要 Node.js（验证版本 24）。第三方脚本和权重仅下载到被忽略的本地目录，不随仓库再分发。
 
@@ -8,6 +8,7 @@ python -m unittest
 python -m arena.match --p1 expert --deck1 moonbloom --p2 dstcg
 python -m arena.match --p1 transformer --p2 rule
 python -m arena.match --p1 bench --p2 expert --deck2 raiden
+python -m arena.match --p1 bettergi --strategy1 "雷神柯莱刻晴" --p2 rule
 python -m arena.showcase
 ```
 
@@ -21,8 +22,9 @@ python -m arena.showcase
 | bench | [GITCG-Bench](https://huggingface.co/datasets/Meowrium/GITCG-Bench-20261129) 标注 AGPL-3.0。采用 Qwen3.8 Flash d2 r1 通用计划 d1e9283f90bb（班尼特、刻晴、可莉）。解释器按步检查 28 条规则与 5 个意图，威胁和斩杀为估算，未复刻原版预测、采样、意图持续状态及对手专用分支。原计划按 4.0 生成，实际执行 7.2。 |
 | transformer | 仅推理。固定种子初始化，冻结参数，Top-p 0.8，无训练权重。 |
 | llm | 显式配置兼容 Chat Completions 的服务。每个多选行动请求一次，默认 r6 维护整局战略、回合计划和本方连续行动对话。预算耗尽或非法响应重试未解决时中止。 |
+| bettergi | 从 BetterGI“七圣召唤七日历练全自动/牌组策略”导入的 11 套文本技能序列。通过 `--strategy1/--strategy2` 选择策略。按切人、技能、烧牌调和的顺序执行，能量不足或当前步骤无法完成时结束回合。当前使用策略角色和合法外壳牌组，尚未解码分享码中的完整行动牌。 |
 
-主接口是行动选择，唯一合法动作直接通过。除上面明确写出的专用回调，非行动阶段沿用基线，包括额外选择和被击倒后选择出战等。骰子付款由桥接层确定。六类策略均不能读取另一座位的私有牌面。模拟器独立处理效果与终局，UI 不参与策略执行。
+主接口是行动选择，唯一合法动作直接通过。除上面明确写出的专用回调，非行动阶段沿用基线，包括额外选择和被击倒后选择出战等。骰子付款由桥接层确定。所有策略均不能读取另一座位的私有牌面。模拟器独立处理效果与终局，UI 不参与策略执行。
 
 ## API 对战
 

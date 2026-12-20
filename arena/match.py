@@ -14,12 +14,14 @@ from teacher.collect import Seat, Run, arguments, rule
 from teacher.client import Chat
 from teacher.view import compact
 from agents.adapters import DECKS, Script, board, desc, key, EL
+from agents.bettergi_catalog import load_strategies
+from agents.bettergi_runtime import BetterGIStrategyBot, CHARACTER_IDS, ALIASES
 from agents.bench import Bench
 from agents.inference import Inference, VERSION
 from .pool import DeckPool
 from .spectator import Recorder
 
-KINDS=('rule','expert','dstcg','bench','llm','transformer')
+KINDS=('rule','expert','dstcg','bench','llm','transformer','bettergi')
 
 def public_state(pb):
     from google.protobuf.json_format import MessageToDict
@@ -136,7 +138,7 @@ def frame(row,meta,move):
     if verb=='switch':label+=' · '+s['characters'][int(move['target'].split('/')[-1])]['name']
     return dict(seat=seat,teams=teams,label=label,round=s['round'],step=meta['step'],cost=move['features']['dice_cost'])
 
-def match(names,decks,seed,out,api=None):
+def match(names,decks,seed,out,api=None,strategies=None):
     if low_level.version()!=ENGINE:raise ValueError('gitcg version')
     out=Path(out)
     out.mkdir(parents=True,exist_ok=False)
@@ -167,6 +169,10 @@ def match(names,decks,seed,out,api=None):
                 if d['id']!='bench':raise ValueError('bench deck required')
                 b=Bench()
             elif n=='transformer':b=Inference(seed)
+            elif n=='bettergi':
+                if not strategies or not strategies[len(run.bots)]:
+                    raise ValueError('bettergi requires a strategy for each seat')
+                b=BetterGIStrategyBot(load_strategies()[strategies[len(run.bots)]])
             else:b=None
             run.bots.append(b)
         cp=CreateParam(*(DeckPool.to_deck(d) for d in decks),version=RULES)
@@ -207,16 +213,30 @@ def main():
     for i in (1,2):
         p.add_argument('--p'+str(i),choices=KINDS,default='expert' if i==1 else 'bench')
         p.add_argument('--deck'+str(i),choices=DECKS)
+        p.add_argument('--strategy'+str(i),choices=load_strategies())
     p.add_argument('--seed',type=int,default=1731)
     p.add_argument('--out',type=Path,default=Path('runs/matches'))
     p.add_argument('--api',nargs=argparse.REMAINDER)
     a=p.parse_args()
     names=[a.p1,a.p2]
     sampled=DeckPool().pair(random.Random(a.seed))
-    decks=[DECKS[k] if k else DECKS['bench'] if n=='bench' else DECKS['raiden'] if n=='expert' else sampled[i]
+    strategy_ids=[a.strategy1,a.strategy2]
+    for i,n in enumerate(names):
+        if n=='bettergi' and not strategy_ids[i]:
+            raise SystemExit(f'--strategy{i+1} is required for bettergi')
+    def strategy_deck(name):
+        strategy=load_strategies()[name]
+        ids=[CHARACTER_IDS.get(ALIASES.get(c,c)) for c in strategy.characters]
+        if any(x is None for x in ids):
+            raise SystemExit(f'no character id for strategy {name}')
+        shell=dict(DECKS['bench'])
+        shell['id']=f'bettergi:{name}'
+        shell['characters']=ids
+        return shell
+    decks=[strategy_deck(strategy_ids[i]) if n=='bettergi' else DECKS[k] if k else DECKS['bench'] if n=='bench' else DECKS['raiden'] if n=='expert' else sampled[i]
            for i,(n,k) in enumerate(zip(names,[a.deck1,a.deck2]))]
     out=a.out/uuid4().hex[:10]
     print(out)
-    print(match(names,decks,a.seed,out,a.api))
+    print(match(names,decks,a.seed,out,a.api,strategies=strategy_ids))
 
 if __name__=='__main__':main()
