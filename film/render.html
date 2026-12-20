@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="UTF-8">
+<title>Piovium AI 对战</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;overflow:hidden;background:#0c1721;color:#f6f3ea;font-family:"Microsoft YaHei",sans-serif}
+main{position:relative;display:grid;grid-template-columns:1510px 410px;grid-template-rows:946px 134px;width:1920px;height:1080px}
+article{height:946px;width:1510px;position:relative;overflow:hidden;background:#172d35;pointer-events:none}
+aside{display:grid;grid-template-rows:473px 473px;background:linear-gradient(165deg,#15283f,#111f2b 49%,#122e31);border-left:1px solid #dec28e66}
+section{padding:28px 26px 22px 30px;border-left:4px solid transparent}
+section+section{border-top:1px solid #ffffff26}
+.blue{--tone:#a4ceff;--tint:#679dff1e}.green{--tone:#89ead2;--tint:#51e5b81c}
+section.active{border-left-color:var(--tone);background:linear-gradient(100deg,var(--tint),transparent)}
+h1{color:var(--tone);font:700 35px/1.12 "Segoe UI";margin:0}
+small{display:block;font:19px/1.4 Consolas;color:#c2d1df;margin:3px 0 18px;overflow-wrap:anywhere}
+h2{display:flex;align-items:center;gap:12px;font:bold 20px "Microsoft YaHei";letter-spacing:3px;color:var(--tone);margin:0 0 7px}
+h2:after{content:'';flex:1;height:1px;background:linear-gradient(90deg,var(--tone),transparent);opacity:.58}
+p{font:26px/1.48 "Microsoft YaHei";margin:0 0 16px;text-wrap:pretty}
+footer{grid-column:1/3;background:#09121c;display:flex;align-items:center;justify-content:center;padding:0 80px;border-top:1px solid #ebd8ad55}
+footer span{color:#fff;text-align:center;font-weight:600;font-size:45px;line-height:1.34;text-wrap:balance;letter-spacing:1px}
+article [class~="bg-black/85"]{display:none!important}
+#ending{position:absolute;inset:0 410px 134px 0;z-index:50;display:flex;align-items:center;justify-content:center;pointer-events:none;opacity:0;background:radial-gradient(ellipse at center,rgba(9,18,28,.58),rgba(5,10,16,.9) 76%);transition:opacity .7s ease .15s}
+#ending.show{opacity:1}
+#ending strong{font:800 64px/1.2 "Microsoft YaHei";letter-spacing:6px;color:#a4ceff;text-shadow:0 5px 28px #000d;transform:translateY(10px) scale(.98);transition:transform .7s ease .15s}
+#ending.show strong{transform:none}
+</style>
+<main>
+  <article></article>
+  <aside><section class="green"></section><section class="blue"></section></aside>
+  <div id="ending"><strong></strong></div>
+  <footer><span></span></footer>
+</main>
+<script type="module">
+import {createClient} from './ui.js'
+const {events,chapters,players}=await (await fetch('./timeline.json')).json()
+const panels=[document.querySelector('.green'),document.querySelector('.blue')]
+const subtitle=document.querySelector('footer span')
+const ending=document.querySelector('#ending'),endingText=ending.querySelector('strong')
+const delay=duration=>new Promise(resolve=>setTimeout(resolve,duration))
+const clock=()=>performance.timeOrigin+performance.now()
+const board=document.querySelector('article')
+const io=createClient(board,0,{disableAction:true,locale:()=> 'zh-CN'})
+const boardStyle=document.createElement('style')
+boardStyle.textContent='[class~="bg-black/85"]{display:none!important}'
+board.shadowRoot.append(boardStyle)
+const opp=io.oppController.open()
+for(const [seat,player] of players.entries()){
+  const panel=panels[seat]
+  panel.replaceChildren()
+  for(const [tag,className,text] of [
+    ['h1','',player.name],['small','',player.route],
+    ['h2','','整局战略'],['p','','—'],['h2','','回合计划'],['p','','—']
+  ]){
+    const node=document.createElement(tag)
+    node.className=className
+    node.textContent=text
+    panel.append(node)
+  }
+}
+function display(seat,plans,round){
+  const panel=panels[seat]
+  const [strategy,plan]=panel.querySelectorAll('p')
+  if(plans.strategy)strategy.textContent=plans.strategy
+  panel.querySelectorAll('h2')[1].textContent=round?'第 '+round+' 回合计划':'开局准备'
+  plan.textContent=plans.round_plan||'—'
+  let size=26
+  for(const node of [strategy,plan])node.style.fontSize=size+'px'
+  while(plan.getBoundingClientRect().bottom>panel.getBoundingClientRect().bottom-14&&size>17){
+    size--
+    for(const node of [strategy,plan])node.style.fontSize=size+'px'
+  }
+  if(plan.getBoundingClientRect().bottom>panel.getBoundingClientRect().bottom)throw Error('plan overflow')
+}
+async function send(index,jump=false){
+  const event=structuredClone(events[index])
+  if(jump)event.mutation=[]
+  opp.notify(event)
+  await io.notify(event)
+}
+function revealEnding(seat){
+  const title=players[seat]?players[seat].name+' 获胜':'平局'
+  subtitle.textContent=''
+  endingText.textContent=title
+  endingText.style.color=seat===0?'#89ead2':'#a4ceff'
+  ending.classList.add('show')
+}
+window.previewLast=async()=>{await send(events.length-1,true);await delay(600)}
+window.previewWinner=async()=>{revealEnding(chapters.at(-1).seat);await delay(1200)}
+window.preview=async()=>{
+  const choices=chapters.filter(item=>item.reason)
+  const seen=new Set()
+  for(const choice of choices){
+    display(choice.seat,choice.plans,choice.round)
+    seen.add(choice.seat)
+    if(seen.size===2){
+      await send(choice.end-1,true)
+      panels[choice.seat].classList.add('active')
+      subtitle.textContent=choice.reason
+      break
+    }
+  }
+}
+window.warm=async()=>{
+  for(const chapter of chapters){
+    await send(chapter.end-1,true)
+    await delay(105)
+  }
+}
+window.runMovie=async()=>{
+  const tracks=[],cues=[],markers=[]
+  const begin=clock()
+  await send(0,true)
+  let cursor=1,round=0
+  for(const [position,chapter] of chapters.entries()){
+    const {seat,step,reason,clips=[],plans}=chapter
+    const end=chapters[position+1]?.end??events.length
+    if(chapter.round>round){
+      round=chapter.round
+      for(const index of [0,1])display(index,{},round)
+    }
+    if(plans&&plans.strategy)display(seat,plans,round)
+    panels.forEach((panel,index)=>panel.classList.toggle('active',seat===index))
+    subtitle.textContent=reason||''
+    subtitle.style.fontSize=reason?.length>35?'39px':'45px'
+    const start=clock()
+    markers.push({
+      position,step,at:start,subtitle:subtitle.textContent,
+      panels:panels.map(panel=>Array.from(panel.querySelectorAll('p'),node=>node.textContent))
+    })
+    if(position===chapters.length-1){
+      revealEnding(seat)
+      await delay(3800)
+      break
+    }
+    if(reason&&clips.length)tracks.push({...clips[0],step,at:start+110})
+    await delay(reason?350:165)
+    while(cursor<end)await send(cursor++)
+    const target=reason&&clips.length?clips[0].duration*1000+430:reason?1800:step!=null?1250:880
+    await delay(Math.max(180,target-(clock()-start)))
+    if(reason)cues.push({seat,step,reason,start,end:clock()})
+  }
+  return {begin,finish:clock(),tracks,cues,markers}
+}
+window.ready=true
+</script>
+

@@ -1,0 +1,11 @@
+{
+  "name": "gitcg-ai-film",
+  "private": true,
+  "description": "Headless Piovium match recorder",
+  "scripts": {
+    "record": "node record.cjs --mode review"
+  },
+  "dependencies": {
+    "playwright": "1.66.1"
+  }
+}
