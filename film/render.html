@@ -34,7 +34,8 @@ article [class~="bg-black/85"]{display:none!important}
 <script type="module">
 import {createClient} from './ui.js'
 const {events,chapters,players}=await (await fetch('./timeline.json')).json()
-const panels=[document.querySelector('.green'),document.querySelector('.blue')]
+// Piovium seat 0 is the lower side and seat 1 is the upper side.
+const panels=[document.querySelector('.blue'),document.querySelector('.green')]
 const subtitle=document.querySelector('footer span')
 const ending=document.querySelector('#ending'),endingText=ending.querySelector('strong')
 const delay=duration=>new Promise(resolve=>setTimeout(resolve,duration))
@@ -50,7 +51,8 @@ for(const [seat,player] of players.entries()){
   panel.replaceChildren()
   for(const [tag,className,text] of [
     ['h1','',player.name],['small','',player.route],
-    ['h2','','整局战略'],['p','','—'],['h2','','回合计划'],['p','','—']
+    ['h2',seat===0?'整局战略':'模型说明'],['p','',seat===0?'—':'本地权重评估'],
+    ['h2',seat===0?'回合计划':'当前价值'],['p','',seat===0?'—':'—']
   ]){
     const node=document.createElement(tag)
     node.className=className
@@ -58,7 +60,14 @@ for(const [seat,player] of players.entries()){
     panel.append(node)
   }
 }
-function display(seat,plans,round){
+function display(seat,plans,round,value){
+  if(seat===1){
+    const [strategy,plan]=panels[seat].querySelectorAll('p')
+    strategy.textContent='本地 Transformer · gpu500'
+    plan.textContent=value==null?'价值头评估当前局面，本片不配音':
+      '当前胜率估计：'+(value*100).toFixed(1)+'%（价值头）'
+    return
+  }
   const panel=panels[seat]
   const [strategy,plan]=panel.querySelectorAll('p')
   if(plans.strategy)strategy.textContent=plans.strategy
@@ -82,7 +91,7 @@ function revealEnding(seat){
   const title=players[seat]?players[seat].name+' 获胜':'平局'
   subtitle.textContent=''
   endingText.textContent=title
-  endingText.style.color=seat===0?'#89ead2':'#a4ceff'
+  endingText.style.color=seat===0?'#a4ceff':'#89ead2'
   ending.classList.add('show')
 }
 window.previewLast=async()=>{await send(events.length-1,true);await delay(600)}
@@ -91,7 +100,7 @@ window.preview=async()=>{
   const choices=chapters.filter(item=>item.reason)
   const seen=new Set()
   for(const choice of choices){
-    display(choice.seat,choice.plans,choice.round)
+    display(choice.seat,choice.plans,choice.round,choice.value_probability)
     seen.add(choice.seat)
     if(seen.size===2){
       await send(choice.end-1,true)
@@ -119,7 +128,8 @@ window.runMovie=async()=>{
       round=chapter.round
       for(const index of [0,1])display(index,{},round)
     }
-    if(plans&&plans.strategy)display(seat,plans,round)
+    if((plans&&plans.strategy)||chapter.value_probability!=null)
+      display(seat,plans,round,chapter.value_probability)
     panels.forEach((panel,index)=>panel.classList.toggle('active',seat===index))
     subtitle.textContent=reason||''
     subtitle.style.fontSize=reason?.length>35?'39px':'45px'

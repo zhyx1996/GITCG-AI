@@ -6,9 +6,13 @@ import argparse
 import json
 from pathlib import Path
 import wave
+import torch
 
 from arena.spectator import spectator_timeline
 from .narration import clip_name
+from nextgen.catalog import Catalog
+from nextgen.features import batch
+from nextgen.policy import Policy
 
 
 def wav_duration(path: Path) -> float:
@@ -23,10 +27,33 @@ def build(
     names: list[str],
     models: list[str],
     exclude_last_chapter: bool = True,
+    checkpoint: Path | None = None,
 ) -> dict:
     actions = [
         json.loads(line) for line in (game / "actions.jsonl").read_bytes().splitlines()
     ]
+    values = {}
+    if checkpoint:
+        model = Policy().eval()
+        model.restore(checkpoint)
+        catalog = Catalog()
+        rows, indexes = [], []
+        decisions_path = game / "decisions.jsonl"
+        decision_rows = [
+            json.loads(line) for line in decisions_path.read_bytes().splitlines()
+        ] if decisions_path.exists() else []
+        for decision in decision_rows:
+            provenance = decision.get("provenance", {})
+            if provenance.get("seat") != 1:
+                continue
+            row = {key: value for key, value in decision.items()
+                   if key not in ("provenance", "chosen", "outcome", "next_public_count")}
+            rows.append(row)
+            indexes.append(provenance.get("step"))
+        if rows:
+            with torch.inference_mode():
+                _, logits, _ = model(**batch(rows, catalog))
+            values.update(zip(indexes, logits.sigmoid().tolist(), strict=True))
     raw = json.loads((game / "spectator-private.json").read_bytes())
     timeline = spectator_timeline(raw)
     original = raw["chapters"]
@@ -60,6 +87,8 @@ def build(
             plans=previous[seat],
             reason=action.get("reason", ""),
         )
+        if index in values:
+            chapter["value_probability"] = values[index]
         audio = run / "audio" / clip_name(seat, chapter["reason"])
         if chapter["reason"] and audio.exists():
             chapter["clips"] = [{
@@ -122,7 +151,8 @@ def run(args: argparse.Namespace) -> None:
     ]
     if len(names) != 2 or len(models) != 2:
         raise ValueError("exactly two names and two models are required")
-    timeline = build(run_dir, game, names=names, models=models)
+    timeline = build(run_dir, game, names=names, models=models,
+                     checkpoint=args.checkpoint)
     (run_dir / "timeline.json").write_text(
         json.dumps(timeline, ensure_ascii=False, separators=(",", ":")), "utf8"
     )
@@ -146,6 +176,7 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--game", type=Path)
     result.add_argument("--name", action="append")
     result.add_argument("--model", action="append")
+    result.add_argument("--checkpoint", type=Path)
     return result
 
 

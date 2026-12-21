@@ -95,7 +95,7 @@ def run(args: argparse.Namespace) -> None:
         samples = np.frombuffer(decoded, np.float32)
         if not np.isfinite(samples).all() or np.max(np.abs(samples)) <= 0.002:
             raise ValueError(f"silent or invalid narration: {source}")
-        samples *= min(
+        samples = samples * min(
             0.78 / np.max(np.abs(samples)),
             0.111 / np.sqrt(np.mean(samples ** 2)),
         )

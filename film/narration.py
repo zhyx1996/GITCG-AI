@@ -107,12 +107,12 @@ class Studio:
             time.sleep(2)
 
 
-def tasks(run: Path) -> list[tuple[int, str]]:
+def tasks(run: Path, seats: set[int]) -> list[tuple[int, str]]:
     picks_path = run / "picks.json"
     result = []
     if picks_path.exists():
         for seat, pick in enumerate(json.loads(picks_path.read_bytes())):
-            if pick.get("reason"):
+            if pick.get("reason") and seat in seats:
                 result.append((seat, pick["reason"]))
     games = sorted(path for path in run.glob("game*") if path.is_dir())
     if not games:
@@ -120,7 +120,7 @@ def tasks(run: Path) -> list[tuple[int, str]]:
     game = games[-1]
     for line in (game / "actions.jsonl").read_bytes().splitlines():
         action = json.loads(line)
-        if action.get("reason"):
+        if action.get("reason") and action["seat"] in seats:
             result.append((action["seat"], action["reason"]))
     return result
 
@@ -131,7 +131,11 @@ def make_bindings(studio: Studio, args: argparse.Namespace) -> list[dict]:
     transcripts = (args.transcript_a, args.transcript_b)
     catalog = None
     result = []
+    selected = set(args.seat)
     for seat in range(2):
+        if seat not in selected:
+            result.append(None)
+            continue
         if references[seat]:
             if not transcripts[seat]:
                 raise ValueError(f"--transcript-{('a','b')[seat]} is required with a reference")
@@ -149,7 +153,7 @@ def run(args: argparse.Namespace) -> None:
     studio = Studio(args.endpoint)
     model = studio.get("model")["selected_directory"]
     bindings = make_bindings(studio, args)
-    work = tasks(args.run)
+    work = tasks(args.run, set(args.seat))
     audio = args.run / "audio"
     audio.mkdir(exist_ok=True)
 
@@ -185,6 +189,8 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--transcript-a")
     result.add_argument("--transcript-b")
     result.add_argument("--workers", type=int, default=3)
+    result.add_argument("--seat", type=int, action="append", choices=(0, 1),
+                        help="only synthesize selected seat, repeatable")
     return result
 
 
