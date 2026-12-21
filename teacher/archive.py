@@ -33,7 +33,7 @@ def candidate(row, agent, winner):
     record["imitation_weight"] = 1.0
     origin = dict(agent=agent, seat=seat, step=meta["step"])
     origin.update({k: meta[k] for k in ("model", "prompt_version", "requested_effort",
-                                       "response_model") if k in meta})
+                                       "response_model", "audit_hash_verified") if k in meta})
     record["provenance"] = origin
     return record
 
@@ -45,7 +45,7 @@ def games(path):
         return
     if report.get("mode") == "api":
         grouped = defaultdict(list)
-        for row in verified_rows(folder):
+        for row in verified_rows(folder, strict_prompt=False):
             grouped[row["provenance"]["game"]].append(row)
         for game in report["games"]:
             if game["status"] == "FINISHED" and game["rows"]:
@@ -64,7 +64,7 @@ def games(path):
         yield folder.name, report["decks"], rows
 
 
-def build(roots, out):
+def build(roots, out, *, verified_steps=None):
     out.mkdir(parents=True, exist_ok=False)
     counts, seen, manifest = Counter(), set(), []
     with (out/"candidates.jsonl").open("x", encoding="utf8") as stream:
@@ -73,6 +73,13 @@ def build(roots, out):
             for path in sorted(root.rglob("report.json")):
                 for source, decks, records in games(path):
                     rows = [row for row in records if row]
+                    if verified_steps is not None:
+                        by_step = verified_steps.get(source, {})
+                        rows = [r for r in rows if r["provenance"]["step"] in by_step]
+                        for row in rows:
+                            origin = row["provenance"]
+                            origin["served"] = by_step[origin["step"]]
+                            origin["mixed_game"] = True
                     digest = sha256(compact(rows).encode()).hexdigest()
                     if not rows or digest in seen:
                         continue

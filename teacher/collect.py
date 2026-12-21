@@ -80,9 +80,27 @@ class Run:
         if session:
             prompt = session.prepare(prompt, meta)
         effort = self.args.reasoning_effort
+        native_type = "disabled"
+        if getattr(self.args, "native_thinking_plan_only", False):
+            # r6 stores the whole-game strategy and current round plan in the
+            # seat-local session. Thinking is enabled only while either plan is
+            # still being established. Subsequent actions are concise calls.
+            native_type = "enabled" if session and (
+                "strategy" not in session.plans or "round_plan" not in session.plans
+                or "action_sequence_plan" not in session.plans
+            ) else "disabled"
         if effort == "adaptive":
             effort = "low" if "round_plan" in session.plans else "high"
-        body = request_body(self.args.model, prompt, self.args.output_tokens, self.args.no_thinking, effort)
+        output_tokens = self.args.output_tokens
+        if getattr(self.args, "native_thinking_plan_only", False) and native_type == "enabled":
+            output_tokens = self.args.plan_output_tokens
+        body = request_body(self.args.model, prompt, output_tokens,
+                            self.args.no_thinking, effort,
+                            getattr(self.args, "native_thinking", False)
+                            or getattr(self.args, "native_thinking_plan_only", False),
+                            native_type)
+        if getattr(self.args, "native_thinking_plan_only", False):
+            meta["requested_thinking"] = native_type
         if effort:
             meta["requested_effort"] = effort
         if self.mode == "mock":
@@ -125,6 +143,11 @@ class Run:
                 import time
                 retries.append({k:meta.pop(k) for k in ("request","usage","error","reserved","latency_ms") if k in meta})
                 time.sleep(3)
+                if meta.get("error") == "invalid_response" and native_type == "enabled":
+                    body = request_body(self.args.model, prompt, self.args.output_tokens,
+                                        True, None, False, "disabled")
+                    meta["thinking_fallback"] = "disabled"
+                    meta["requested_thinking"] = "disabled"
                 self.budget.halted = ""
                 index = ask()
             if retries:
@@ -255,14 +278,19 @@ def collect(args):
     report = dict(mode=args.mode, run=prefix, rules=RULES, gitcg=ENGINE, prompt_version=args.prompt_version,
                   model=args.model, strategy=args.strategy, exclude=sorted(args.exclude), games=[],
                   rate=args.rate, side=args.side, requested_games=args.games, version=args.version,
-                  no_thinking=args.no_thinking, reasoning_effort=args.reasoning_effort)
+                  redraw_decks=args.redraw_decks,
+                  no_thinking=args.no_thinking, reasoning_effort=args.reasoning_effort,
+                  native_thinking=args.native_thinking,
+                  native_thinking_plan_only=args.native_thinking_plan_only,
+                  plan_output_tokens=args.plan_output_tokens)
     try:
         for n in range(args.games):
-            if n % 2 == 0:
+            if args.redraw_decks or n % 2 == 0:
                 pair = source.pair(rng)
-            decks = pair if n % 2 == 0 else pair[::-1]
+            decks = pair if args.redraw_decks or n % 2 == 0 else pair[::-1]
             seats = [0, 1] if args.side == "both" else [n % 2 if args.side == "alternate" else int(args.side)]
-            info = play(run, f"{prefix}-{n:04d}", args.seed+n//2, decks, seats)
+            game_seed = args.seed+n if args.redraw_decks else args.seed+n//2
+            info = play(run, f"{prefix}-{n:04d}", game_seed, decks, seats)
             report["games"].append(info)
             print(compact(info), flush=True)
             if info["status"] == "rejected" or run.budget.halted or (
@@ -291,6 +319,8 @@ def arguments(argv=None):
     p.add_argument("--games", type=int, default=1)
     p.add_argument("--seed", type=int, default=1729)
     p.add_argument("--side", choices=["0", "1", "alternate", "both"], default="alternate")
+    p.add_argument("--redraw-decks", action="store_true",
+                   help="draw a new deck pair for every game instead of reusing it for a seat swap")
     p.add_argument("--strategy", choices=["all", "selective"], default="selective")
     p.add_argument("--rate", type=float, default=1., help="fraction sampled after strategy filtering")
     p.add_argument("--version", help="latest recorded tournament version, e.g. 6.3")
@@ -302,20 +332,29 @@ def arguments(argv=None):
     p.add_argument("--prompt-version", choices=[VERSION,"teacher-7.2-r4","teacher-7.2-r5",R6], default=VERSION)
     thinking = p.add_mutually_exclusive_group()
     thinking.add_argument("--no-thinking", action="store_true", help="Explicitly disable reasoning")
+    thinking.add_argument("--native-thinking", action="store_true",
+                          help="disable LongCat thinking with only thinking.type=disabled")
+    thinking.add_argument("--native-thinking-plan-only", action="store_true",
+                          help="enable native thinking for initial and new-round plans only")
     thinking.add_argument("--reasoning-effort", choices=["low", "high", "adaptive"])
     p.add_argument("--route", choices=["proxy", "direct"], default="proxy")
     p.add_argument("--max-calls", type=int, default=0)
     p.add_argument("--token-budget", type=int, default=0)
     p.add_argument("--output-tokens", type=int)
+    p.add_argument("--plan-output-tokens", type=int, default=65536,
+                   help="max output for native-thinking plan calls")
     p.add_argument("--timeout", type=float, default=45.)
     a = p.parse_args(argv)
     if a.reasoning_effort == "adaptive" and a.prompt_version != R6:
         p.error("adaptive requires teacher-7.2-r6")
-    if a.prompt_version == R6 and not a.no_thinking and not a.reasoning_effort:
+    if (a.prompt_version == R6 and not a.no_thinking and not a.native_thinking
+            and not a.native_thinking_plan_only
+            and not a.reasoning_effort):
         a.reasoning_effort = "adaptive"
     if a.output_tokens is None:
         a.output_tokens = 512 if a.prompt_version == R6 else 128
-    if not (0 < a.rate <= 1 and 1 <= a.games <= 1000 and 0 < a.seed < 2**31-a.games and a.output_tokens > 0
+    if not (0 < a.rate <= 1 and 1 <= a.games <= 1000 and 0 < a.seed < 2**31-a.games
+            and a.output_tokens > 0 and a.plan_output_tokens > 0
             and math.isfinite(a.timeout) and a.timeout > 0):
         p.error("invalid games, seed, output limit or timeout")
     if a.mode == "api":

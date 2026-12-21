@@ -14,7 +14,7 @@ from .view import compact
 
 def parse_choice(text, count, reason_log=None, plans=None):
     fields = {"action"} if reason_log is None else {"action", "reason"}
-    optional = set() if plans is None else {"strategy", "round_plan"}
+    optional = set() if plans is None else {"strategy", "round_plan", "action_sequence_plan"}
     def unique(pairs):
         require(len(dict(pairs)) == len(pairs), "duplicate field")
         return dict(pairs)
@@ -29,7 +29,9 @@ def parse_choice(text, count, reason_log=None, plans=None):
                 and not any(c in reason for c in "<>") and any("一" <= c <= "龥" for c in reason), "bad purpose")
         updates = {}
         if plans is not None:
-            for key in ("strategy", "round_plan"):
+            for key in ("strategy", "round_plan", "action_sequence_plan"):
+                if key == "action_sequence_plan" and key not in obj and key not in plans:
+                    continue
                 value = obj.get(key, plans.get(key))
                 require(isinstance(value, str) and 0 < len(value.strip()) <= 100
                         and value.isprintable() and not any(c in value for c in "<>"), "bad plan")
@@ -39,13 +41,18 @@ def parse_choice(text, count, reason_log=None, plans=None):
     return index
 
 
-def request_body(model, messages, output, no_thinking=False, reasoning_effort=None):
+def request_body(model, messages, output, no_thinking=False, reasoning_effort=None,
+                 native_thinking=False, native_thinking_type="disabled"):
     body = {"model": model, "messages": messages, "max_tokens": output, "stream": False}
     if reasoning_effort is not None:
         require(not no_thinking and reasoning_effort in ("low", "high"), "invalid reasoning effort")
         body["reasoning_effort"] = reasoning_effort
     if no_thinking:
         body.update(thinking={"type": "disabled"}, reasoning_effort="none")
+    if native_thinking:
+        require(not no_thinking and reasoning_effort is None, "conflicting thinking modes")
+        require(native_thinking_type in ("enabled", "disabled"), "invalid native thinking type")
+        body["thinking"] = {"type": native_thinking_type}
     return body
 
 
@@ -92,7 +99,7 @@ class Budget:
         # Input accounting varies between providers. Reserve UTF-8 bytes plus room for
         # chat formatting, reconcile with returned usage, and halt on ambiguous charges.
         size = len(compact(body["messages"]).encode())
-        reserve = size + self.output + 256
+        reserve = size + int(body.get("max_tokens", self.output)) + 256
         log.update(prompt_utf8=size, prompt_sha256=sha256(compact(body).encode()).hexdigest())
         if self.halted or self.calls >= self.max_calls or self.charged + reserve > self.token_budget:
             log["skip"] = self.halted or ("call_limit" if self.calls >= self.max_calls else "token_limit")

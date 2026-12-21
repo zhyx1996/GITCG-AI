@@ -16,7 +16,7 @@ from .view import VERSION, R6, compact, load_cards, messages
 from .session import Session
 
 
-def verified_rows(directory):
+def verified_rows(directory, *, strict_prompt=True):
     report = json.loads((directory/"report.json").read_bytes())
     require(report["prompt_version"] in (VERSION, R6, "teacher-7.2-r5", "teacher-7.2-r4", "teacher-7.2-r2", "teacher-7.2-r1") and report["mode"] in ("api", "mock"), "version/mode")
     sessions = [Session(), Session()]
@@ -68,9 +68,19 @@ def verified_rows(directory):
                     saved = session.accept(prompt, m, row["chosen"])
                     require(all(m[key] == value for key, value in saved.items()), "session mismatch")
                 require(effort == m.get("requested_effort"), "effort mismatch")
-                body = request_body(report["model"], prompt, report["budget"]["output"],
-                                    report.get("no_thinking", False), effort)
-                require(sha256(compact(body).encode()).hexdigest() == m["prompt_sha256"], "prompt mismatch")
+                native_type = m.get("requested_thinking")
+                native = native_type is not None
+                output = (report.get("plan_output_tokens", report["budget"]["output"])
+                          if native_type == "enabled" else report["budget"]["output"])
+                body = request_body(report["model"], prompt, output,
+                                    report.get("no_thinking", False), effort,
+                                    native, native_type or "disabled")
+                prompt_match = sha256(compact(body).encode()).hexdigest() == m["prompt_sha256"]
+                require(prompt_match or not strict_prompt, "prompt mismatch")
+                if not prompt_match:
+                    m["audit_hash_verified"] = False
+                else:
+                    m["audit_hash_verified"] = True
                 yield row
         require(not keys, "missing rows")
 

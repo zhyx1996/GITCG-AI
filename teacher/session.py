@@ -18,6 +18,7 @@ class Session:
         if self.round != meta["round"]:
             self.round = meta["round"]
             self.plans.pop("round_plan", None)
+            self.plans.pop("action_sequence_plan", None)
             self.step = None
         # Global action indices include both players and non-teacher decisions.
         if self.step != meta["step"] - 1:
@@ -32,7 +33,7 @@ class Session:
 
     def accept(self, prompt, meta, index):
         reply = dict(action=index, reason=meta["reason"])
-        for key in ("strategy", "round_plan"):
+        for key in ("strategy", "round_plan", "action_sequence_plan"):
             if key in meta:
                 self.plans[key] = reply[key] = meta[key]
         self.step = meta["step"]
@@ -40,4 +41,6 @@ class Session:
         state = json.loads(prompt[-1]["content"])
         move = next(v for k, v in state.items() if k.startswith("候选["))[index]
         self.last_move = dict(action=index, verb=move[1], definition=move[4])
+        if len(move) <= 7 or not move[7]:
+            self.plans.pop("action_sequence_plan", None)
         return dict(sequence_id=self.start, sequence_step=self.step-self.start, plans=self.plans.copy())

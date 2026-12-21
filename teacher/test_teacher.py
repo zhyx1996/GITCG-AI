@@ -95,6 +95,10 @@ class TeacherTests(unittest.TestCase):
         from .client import request_body
         body = request_body("mock", [], 256, True)
         self.assertEqual(body["thinking"]["type"], "disabled")
+        body = request_body("mock", [], 256, native_thinking=True, native_thinking_type="enabled")
+        self.assertEqual(body["thinking"]["type"], "enabled")
+        with self.assertRaises(ValueError):
+            request_body("mock", [], 256, native_thinking=True, native_thinking_type="bad")
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)/"ledger.sqlite"
             def send(_):
