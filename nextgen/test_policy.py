@@ -12,7 +12,33 @@ from .policy import Policy, Config, losses
 from .sampling import distribution, choose
 
 
+class SplitValueTest(unittest.TestCase):
+    def test_equivalence_and_gradient_isolation(self):
+        model = Policy(Config(width=32, heads=4)).eval()
+        inputs = batch(from_game(fixture(1729))[:4], Catalog())
+        with torch.no_grad():
+            original = model(**inputs)
+        model.split_value()
+        current = model(**inputs)
+        for before, after in zip(original, current):
+            torch.testing.assert_close(before, after)
+        current[1].sum().backward()
+        self.assertIsNotNone(model.encoder.layers[3].linear1.weight.grad)
+        self.assertIsNone(model.encoder.layers[4].linear1.weight.grad)
+        self.assertIsNotNone(model.critic[0].linear1.weight.grad)
+
+
 class SamplingTest(unittest.TestCase):
+    def test_indexed_cache(self):
+        rows = from_game(fixture(1729))[:12]
+        catalog = Catalog()
+        direct = batch(rows, catalog)
+        indexed = batch(rows, catalog, indexed=True)
+        for key in ("entity_card","move_card","hist_cards","opp_card"):
+            indexed[key] = catalog.features[indexed[key].squeeze(-1).long()]
+        for key in direct:
+            self.assertTrue(torch.equal(direct[key], indexed[key]), key)
+
     def test_filters(self):
         p = torch.tensor([[.60, .25, .10, .04, .01, 1.], [.1, .9, 1., 1., 1., 1.]])
         mask = torch.tensor([[1,1,1,1,1,0], [1,1,0,0,0,0]], dtype=torch.bool)

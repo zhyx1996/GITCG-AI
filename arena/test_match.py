@@ -11,6 +11,18 @@ from .match import match
 from .spectator import spectator_timeline
 
 class ArenaTest(unittest.TestCase):
+    def test_headless(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)/"game"
+            result, rows = match(["rule","rule"], [DECKS["bench"]]*2, 1024, folder, headless=True)
+            self.assertEqual(result["steps"], len(rows))
+            self.assertEqual([p.name for p in folder.iterdir()], ["actions.jsonl"])
+            for row in rows:
+                for entity in row["entities"]:
+                    if entity["side"] == "opponent":
+                        self.assertNotEqual(entity["kind"], "hand_card")
+                        self.assertFalse(any(k.startswith("dice_") and k!="dice_count" for k in entity["features"]))
+
     def test_api_vs_rule(self):
         class Handler(BaseHTTPRequestHandler):
             def log_message(self,*a): pass
@@ -60,6 +72,18 @@ class ArenaTest(unittest.TestCase):
         self.assertTrue(all(not p.requires_grad for p in m.policy.parameters()))
         r['entities'].append(dict(side='opponent',kind='hand_card',features={}))
         with self.assertRaises(ValueError):m.decide(payload)
+
+    def test_checkpoint(self):
+        import torch
+        original = Inference(71)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/"weights.pt"
+            torch.save(original.policy.state_dict(), path)
+            loaded = Inference(72, path)
+            self.assertTrue(loaded.trained)
+            self.assertFalse(original.trained)
+            for left, right in zip(original.policy.parameters(), loaded.policy.parameters(), strict=True):
+                self.assertTrue(torch.equal(left, right))
 
     @unittest.skipUnless((DATA/'plan.json').exists(),'run python -m agents.prepare first')
     def test_original_strategies(self):

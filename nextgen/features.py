@@ -97,18 +97,19 @@ def resource_features(r):
     return [v/127.5-1 for v in code] + [x or 0 for x in values] + [x is not None for x in values]
 
 
-def batch(rows, catalog):
+def batch(rows, catalog, *, indexed=False, state_only=False):
     # Legacy numeric masks and relative references only. No ID embedding table.
-    out = base_collate(rows, {})
+    out = base_collate(rows, {}, state_only=state_only)
     out["enc"][:, :, 3] = 0
     out["act"][:, :, 4] = 0
     b, e = out["enc_keep"].shape
     a = out["act_keep"].size(1)
-    t = 1 + max(len(x.get("extra_targets", [])) for r in rows for x in r["legal_actions"])
+    t = 1 + max((len(x.get("extra_targets", [])) for r in rows for x in r["legal_actions"]), default=0)
     h = max(1, max(len(r["history"]) for r in rows))
     u = max(1, max(len(r["resources"]) for r in rows))
     require(h <= WINDOW, "history too long")
-    d = TEXT + STRUCT
+    d = 1 if indexed else TEXT + STRUCT
+    lookup = catalog.position if indexed else catalog.lookup
     logs = [opponent_tokens(row) for row in rows]
     n = max(map(len, logs))
     out.update(opp_kind=torch.zeros(b, n, dtype=torch.long), opp_card=torch.zeros(b, n, d),
@@ -121,13 +122,13 @@ def batch(rows, catalog):
         for j, (kind, key) in enumerate(logs[i]):
             out["opp_kind"][i, j] = EVENT_TYPES.index(kind)
             if key is not None:
-                out["opp_card"][i, j] = catalog.lookup(key)
+                out["opp_card"][i, j] = lookup(key)
         refs = {}
         for j, obj in enumerate(row["entities"], 1):
             refs[obj["ref"]] = j
-            out["entity_card"][i, j] = catalog.lookup(obj.get("card_id"))
+            out["entity_card"][i, j] = lookup(obj.get("card_id"))
         for j, act in enumerate(row["legal_actions"]):
-            out["move_card"][i, j] = catalog.lookup(act.get("action_id"))
+            out["move_card"][i, j] = lookup(act.get("action_id"))
             extra = act.get("extra_targets", [])
             require(not extra or act.get("target"), "missing first target")
             for k, ref in enumerate(([act["target"]] if act.get("target") else []) + extra):
@@ -137,7 +138,7 @@ def batch(rows, catalog):
             out["hist_verb"][i, j] = VERBS.index(event["verb"]) + 1
             out["hist_num"][i, j] = torch.tensor(numeric(event, AF))
             for k, role in enumerate(("action", "source", "target")):
-                out["hist_cards"][i, j, k] = catalog.lookup(event[role])
+                out["hist_cards"][i, j, k] = lookup(event[role])
         for j, r in enumerate(row["resources"]):
             require(r["owner"] in refs, "unknown resource owner")
             out["res_owner"][i, j] = refs[r["owner"]]

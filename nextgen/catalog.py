@@ -123,13 +123,16 @@ class Catalog:
         self.missing = set()
 
     def lookup(self, key):
+        return self.features[self.position(key)]
+
+    def position(self, key):
         if key is None:
-            return self.features[0]
+            return 0
         if isinstance(key, str):
             key = int(key.split("/")[-1])
         if key not in self.index:
             self.missing.add(key)
-        return self.features[self.index.get(key, 0)]
+        return self.index.get(key, 0)
 
 
 if __name__ == "__main__":

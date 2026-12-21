@@ -50,14 +50,14 @@ def collect_vocab(rows):
     ids.update('action:' + str(a['action_id']) for row in rows for a in row['legal_actions'] if a.get('action_id') is not None)
     return {cid: i + 2 for i, cid in enumerate(sorted(ids))}
 
-def collate(rows, vocab, device=None):
+def collate(rows, vocab, device=None, *, state_only=False):
     """Build a batch from already-redacted simulator player views, not raw game state."""
     if not rows:
         raise ValueError('batch 不能为空')
     B = len(rows)
     E = max(len(x['entities']) + 1 for x in rows)
     A = max(len(x['legal_actions']) for x in rows)
-    if not A:
+    if not A and not state_only:
         raise ValueError('只编码需要决策的局面')
     enc = torch.zeros(B,E,5,dtype=torch.long)
     enc_num = torch.zeros(B,E,2*len(EF))
@@ -68,7 +68,7 @@ def collate(rows, vocab, device=None):
     for b, row in enumerate(rows):
         phase = enum(row['phase'], PHASES, 'phase')
         actions = row['legal_actions']
-        if not actions:
+        if not actions and not state_only:
             raise ValueError('不可混入无动作的终局')
         enc[b,0] = torch.tensor([enum('global', KINDS,'kind'), 0, 0, 0, phase])
         enc_num[b,0] = torch.tensor(numeric({'features': row.get('global', {})}, EF))

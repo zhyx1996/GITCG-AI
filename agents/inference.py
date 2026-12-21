@@ -10,11 +10,15 @@ from nextgen.sampling import choose
 VERSION='gitcg-visible-v1'
 
 class Inference:
-    def __init__(self,seed=42):
+    def __init__(self,seed=42,checkpoint=None,*,top_p=.8):
+        self.top_p=top_p
         torch.set_num_threads(2)
         with torch.random.fork_rng():
             torch.manual_seed(seed)
             self.policy=Policy().eval().requires_grad_(False)
+        self.trained = checkpoint is not None
+        if self.trained:
+            self.policy.restore(checkpoint)
         self.catalog=Catalog()
         self.rng=torch.Generator().manual_seed(seed)
 
@@ -30,8 +34,9 @@ class Inference:
                 raise ValueError('opponent private information')
         x=batch([row],self.catalog)
         logits=self.policy(**x)[0]
-        idx,_=choose(logits,x['act_keep'],top_p=.8,generator=self.rng)
-        return dict(schema=VERSION,request_id=request['request_id'],action=idx.item(),trained=False)
+        idx,probs=choose(logits,x['act_keep'],top_p=self.top_p,generator=self.rng)
+        self.last_logp=probs[0,idx.item()].log().item()
+        return dict(schema=VERSION,request_id=request['request_id'],action=idx.item(),trained=self.trained)
 
 if __name__=='__main__':
     engine=Inference()

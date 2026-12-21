@@ -1,4 +1,5 @@
 """Fixed-width features and variable-length action sets. No trainable definition IDs."""
+from copy import deepcopy
 from dataclasses import dataclass
 import torch
 from torch import nn
@@ -61,6 +62,19 @@ class Policy(nn.Module):
         self.policy = nn.Sequential(nn.LayerNorm(d), nn.Linear(d, d), nn.GELU(), nn.Linear(d, 1))
         self.value = nn.Sequential(nn.Linear(d, d), nn.GELU(), nn.Linear(d, 1))
         self.public_count = nn.Linear(d, 11)
+        self.critic = None
+
+    def split_value(self):
+        if self.critic is not None or len(self.encoder.layers) < 3:
+            raise ValueError("expected an unsplit encoder with at least three layers")
+        self.critic = deepcopy(self.encoder.layers[-2:])
+        self.critic_norm = deepcopy(self.encoder.norm)
+
+    def restore(self, checkpoint):
+        state = torch.load(checkpoint, map_location="cpu", weights_only=True)
+        if "critic_norm.weight" in state and self.critic is None:
+            self.split_value()
+        self.load_state_dict(state)
 
     def cards(self, features):
         x = self.card_norm(self.text(features[..., :TEXT]))
@@ -78,8 +92,25 @@ class Policy(nn.Module):
         opponent = (self.opponent(opp_kind) + self.cards(opp_card)
                     + self.age(torch.arange(opp_kind.size(1), device=enc.device)))
         keep = torch.cat((enc_keep, hist_verb.ne(0), res_owner.ne(0), opp_kind.ne(0)), 1)
-        x = self.encoder(torch.cat((board, history, resources, opponent), 1), src_key_padding_mask=~keep)
+        tokens = torch.cat((board, history, resources, opponent), 1)
+        if self.critic is None:
+            x = self.encoder(tokens, src_key_padding_mask=~keep)
+            value_input = x[:, 0]
+        else:
+            for layer in self.encoder.layers[:-2]:
+                tokens = layer(tokens, src_key_padding_mask=~keep)
+            critic_tokens = tokens
+            for layer in self.critic:
+                critic_tokens = layer(critic_tokens, src_key_padding_mask=~keep)
+            value_input = self.critic_norm(critic_tokens[:, 0])
+            x = tokens
+            for layer in self.encoder.layers[-2:]:
+                x = layer(x, src_key_padding_mask=~keep)
+            x = self.encoder.norm(x)
         g = x[:, 0]
+        value_logits = self.value(value_input).squeeze(-1)
+        if act.size(1) == 0:
+            return None, value_logits, self.public_count(g)
         verb, src, _, element, _ = act.unbind(-1)
         move = (self.verb(verb) + self.element(element) + self.cards(move_card)
                 + self.action_num(scale(act_num)))
@@ -91,7 +122,7 @@ class Policy(nn.Module):
         context = self.cross(self.query_norm(query), x, x, key_padding_mask=~keep, need_weights=False)[0]
         actions = self.compare(query + context, src_key_padding_mask=~act_keep)
         logits = self.policy(actions).squeeze(-1).masked_fill(~act_keep, -torch.inf)
-        return logits, self.value(g).squeeze(-1), self.public_count(g)
+        return logits, value_logits, self.public_count(g)
 
 
 def losses(output, rows, *, aux_weight=.1):
