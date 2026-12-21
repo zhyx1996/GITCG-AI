@@ -38,6 +38,7 @@ def public_state(pb):
 class Player(Seat):
     def on_notify(self, notification):
         super().on_notify(notification)
+        if self.run.recorder is None:return
         try:
             self.run.recorder.capture(self.seat, notification)
         except Exception as exc:
@@ -49,8 +50,9 @@ class Player(Seat):
 
     def on_action(self,req):
         try:
-            self.run.recorder.mark()
-            self.run.snapshots.append(public_state(self.run.viewer.latest))
+            if self.run.recorder is not None:
+                self.run.recorder.mark()
+                self.run.snapshots.append(public_state(self.run.viewer.latest))
             return self.act(req)
         except Exception as exc:
             self.errors.append(str(exc)[:380])
@@ -85,7 +87,8 @@ class Player(Seat):
 
     def on_reroll_dice(self,req):
         response=self.pick_dice(req)
-        self.run.recorder.rerolls[self.seat].append(list(response.dice_to_reroll))
+        if self.run.recorder is not None:
+            self.run.recorder.rerolls[self.seat].append(list(response.dice_to_reroll))
         return response
 
     def pick_dice(self,req):
@@ -109,9 +112,15 @@ class Match(Run):
         moves=row['legal_actions']
         if len(moves)==1:i,reason=0,'forced'
         elif kind=='rule':i,reason=rule(moves),'rule'
+        elif kind=='agent':
+            i=bot(row,events,flags,meta,self.cards)
+            reason='agent'
         elif kind=='transformer':
             i=bot.decide(dict(schema=VERSION,request_id=meta['step'],row=row))['action']
-            reason='random-init/top-p'
+            reason='checkpoint/top-p' if bot.trained else 'random-init/top-p'
+            if bot.top_p == 1.:
+                reason='full-policy'
+                meta['old_logp']=bot.last_logp
         elif kind=='llm':
             i,reason=super().decide(row,events,flags,meta,True)
             if reason!='teacher':raise RuntimeError('API decision unavailable: '+str(meta.get('error',reason)))
@@ -119,7 +128,7 @@ class Match(Run):
         if type(i)!=int or not 0<=i<len(moves):raise ValueError('invalid action')
         meta.update(agent=kind,method=reason)
         self.counts[seat][reason]+=1
-        self.frames.append(frame(row,meta,moves[i]))
+        if self.recorder is not None:self.frames.append(frame(row,meta,moves[i]))
         return i,kind
 
 def frame(row,meta,move):
@@ -138,7 +147,15 @@ def frame(row,meta,move):
     if verb=='switch':label+=' · '+s['characters'][int(move['target'].split('/')[-1])]['name']
     return dict(seat=seat,teams=teams,label=label,round=s['round'],step=meta['step'],cost=move['features']['dice_cost'])
 
-def match(names,decks,seed,out,api=None,strategies=None):
+def match(names,decks,seed,out,api=None,checkpoint=None,*,headless=False,selfplay=False,learner=None,rival=None,strategies=None,controller=None):
+    if 'agent' in names and (not headless or names.count('agent')!=1 or not callable(controller)):
+        raise ValueError('one local controller required')
+    if learner is not None:
+        if not headless or learner not in (0,1) or names[learner]!='transformer' or not checkpoint or selfplay:
+            raise ValueError('invalid learner')
+    if selfplay and (not headless or names!=['transformer','transformer'] or not checkpoint):
+        raise ValueError('selfplay requires two local checkpoint players')
+    if headless and 'llm' in names:raise ValueError('local agents only')
     if low_level.version()!=ENGINE:raise ValueError('gitcg version')
     out=Path(out)
     out.mkdir(parents=True,exist_ok=False)
@@ -160,15 +177,21 @@ def match(names,decks,seed,out,api=None,strategies=None):
         run.decks=[d["id"] for d in decks]
         run.frames,run.names,run.bots,run.counts=[],names,[],[Counter(),Counter()]
         for n,d in zip(names,decks,strict=True):
-            if n not in KINDS:raise ValueError(n)
-            if n in ('expert','dstcg'):
+            if n=='agent':
+                b=controller
+            elif n not in KINDS:raise ValueError(n)
+            elif n in ('expert','dstcg'):
                 if n=='expert' and d['id'] not in set(DECKS)-{'bench'}:raise ValueError('unsupported expert deck')
                 b=Script(n,d['id'])
                 stack.callback(b.close)
             elif n=='bench':
                 if d['id']!='bench':raise ValueError('bench deck required')
                 b=Bench()
-            elif n=='transformer':b=Inference(seed)
+            elif n=='transformer':
+                training = selfplay or learner==len(run.bots)
+                weights = checkpoint if learner is None or training else rival
+                b=Inference(seed+len(run.bots)*1000003 if training else seed,weights,
+                            top_p=1. if training else .8)
             elif n=='bettergi':
                 if not strategies or not strategies[len(run.bots)]:
                     raise ValueError('bettergi requires a strategy for each seat')
@@ -181,7 +204,7 @@ def match(names,decks,seed,out,api=None,strategies=None):
         errors,pending=[],[]
         players=[Player(i,errors,run,'match',True,pending) for i in range(2)]
         for i,p in enumerate(players):game.set_player(i,p)
-        run.recorder=Recorder()
+        run.recorder=None if headless else Recorder()
         run.viewer,run.snapshots=players[0],[]
         game.start()
         for _ in range(1024):
@@ -191,6 +214,7 @@ def match(names,decks,seed,out,api=None,strategies=None):
         if game.status()!=GameStatus.FINISHED:raise RuntimeError('game did not finish')
         report=dict(agents=names,decks=[d['id'] for d in decks],seed=seed,rules=RULES,
                     winner=game.winner(),rounds=game.round_number(),steps=len(pending),methods=run.counts)
+        if headless:return report,pending
         (out/'report.json').write_text(compact(report),'utf8')
         (out/'decisions.jsonl').write_text(''.join(compact(r)+'\n' for r in pending),'utf8')
         final=player_view(players[0].latest,0)
@@ -215,6 +239,7 @@ def main():
         p.add_argument('--deck'+str(i),choices=DECKS)
         p.add_argument('--strategy'+str(i),choices=load_strategies())
     p.add_argument('--seed',type=int,default=1731)
+    p.add_argument('--checkpoint',type=Path)
     p.add_argument('--out',type=Path,default=Path('runs/matches'))
     p.add_argument('--api',nargs=argparse.REMAINDER)
     a=p.parse_args()
@@ -229,6 +254,8 @@ def main():
         ids=[CHARACTER_IDS.get(ALIASES.get(c,c)) for c in strategy.characters]
         if any(x is None for x in ids):
             raise SystemExit(f'no character id for strategy {name}')
+        # Keep a legal 30-card shell from the local benchmark deck while
+        # replacing only the three character definitions.
         shell=dict(DECKS['bench'])
         shell['id']=f'bettergi:{name}'
         shell['characters']=ids
@@ -237,6 +264,6 @@ def main():
            for i,(n,k) in enumerate(zip(names,[a.deck1,a.deck2]))]
     out=a.out/uuid4().hex[:10]
     print(out)
-    print(match(names,decks,a.seed,out,a.api,strategies=strategy_ids))
+    print(match(names,decks,a.seed,out,a.api,a.checkpoint,strategies=strategy_ids))
 
 if __name__=='__main__':main()

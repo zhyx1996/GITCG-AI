@@ -1,5 +1,9 @@
 # 七圣召唤 AI · Piovium
 
+[官网规则资料](docs/README.md) · [Agent 通过 MCP 对战](docs/mcp.md)
+
+`nextgen.stages value --split-value` 从六层模型复制末两层和最终归一化层给价值分支。价值预训练只更新该分支和价值头。后续 `nextgen.stages ppo` 自动识别分支并联合更新，包括共享的前四层。旧权重仍使用原网络。
+
 基于 [Piovium](https://github.com/piovium/genius-invokation) 的无界面对战、教师决策采集和实体 Transformer 实验。使用 `gitcg==0.22.1` 和规则 7.2。只处理模拟器的行动选择，不连接游戏客户端。仓库不包含正式训练权重。
 
 **直接阅读**　[七类 AI 对战与模拟器回放](agents/README.md) ·　[50 局复盘与评测](evaluation/README.md) · [卡组数据](data/arena/import.json) · [第三方来源](NOTICE.md)
@@ -28,6 +32,46 @@ python -m arena.check
 ```
 
 首次准备会访问 GitHub 和 Hugging Face，按 [固定版本](nextgen/catalog.py) 获取源码归档和 BGE 编码器，校验权重及定义指纹，再生成本地向量和中文定义。已有输入可将 Piovium 源码归档放在 `.assets/piovium.tar.gz`，将编码器及分词文件放在 `.assets/bge/`，执行 `python prepare.py` 离线重建。只需阅读复盘时不用安装依赖。
+
+### 本地模仿学习小实验
+
+准备好上述资源及 `python -m agents.prepare` 后，在新目录运行：
+
+```sh
+python -m nextgen.pilot --out runs/local-pilot-01
+python -m arena.match --p1 transformer --checkpoint runs/local-pilot-01/best.pt --p2 dstcg
+```
+
+CPU 试验使用 6 套临场变招预设与 12 套 DSTCG 赛事牌组，每组交换座位。按对阵组合分为 16 局训练、4 局验证、4 局测试。过滤唯一候选与回退动作，两方等权模仿。每局回放只在临时目录中生成。5 轮中按验证集动作负对数似然最低选取权重，输出 `best.pt` 和 `metrics.json`。再用同一套 bench 牌组对规则策略和 DSTCG 测试初始化与所选权重。只有随机种子和配对固定，洗牌仍有随机性。小样本结果只供检查训练流程。
+
+### GPU 训练与并行采集
+
+使用与项目依赖匹配的 CUDA 版 PyTorch。依次运行以下命令，输出目录须为新目录。只有训练进程需要 GPU，采集和实战使用 CPU。
+
+```sh
+python -m nextgen.local_data --workers 8 --pairs 250 --out runs/gpu500/samples
+python -m nextgen.train_gpu runs/gpu500 --previous runs/local-pilot-01/best.pt
+python -m nextgen.evaluate runs/local-pilot-01/best.pt runs/gpu500/best.pt --out runs/gpu500/arena.json
+```
+
+没有旧权重时省略 `--previous` 和最后一条命令。训练从随机初始化开始，旧权重只用于对照。每组由临场变招和 DSTCG 换座对战，前 80% 的组合训练，其余按 10% 验证、10% 测试。双方等权，跳过回退动作和唯一候选。相同预设可以跨组出现。关闭录像后只保留临时压缩样本，完成实验后可清理对应的 samples 目录。
+
+GPU 训练使用 AdamW、学习率 0.0001、批大小 64、梯度裁剪 1，最多 10 轮，连续 3 轮验证策略损失未改善时停止。按验证损失选择权重，测试指标写入 metrics.json。实战使用七套预设镜像换座，每版分别对规则 Bot 和 DSTCG 各 14 局，使用 Top-p 0.8 采样。
+
+### 价值训练、教师微调与自博弈
+
+在 CUDA 环境中按以下顺序试验。每个阶段写入独立的新目录，上一阶段权重保持不变。将输入归档和教师样本目录换成本地相对路径。
+
+```sh
+python -m nextgen.stages value runs/gpu500/best.pt runs/stages/value --data archives/nesy-fm-v2-turn8-main-r2-battles.tar.zst
+python -m nextgen.stages teacher runs/stages/value/best.pt runs/stages/teacher-old --data runs/teacher-candidates
+python -m nextgen.stages ppo runs/stages/teacher-old/best.pt runs/stages/ppo
+python -m nextgen.evaluate runs/gpu500/best.pt runs/stages/ppo/best.pt --intermediate runs/stages/value/best.pt runs/stages/teacher-old/best.pt --out runs/stages/compare.json --seed 66100 --repeats 2
+```
+
+- [GITCG-Bench](https://huggingface.co/datasets/Meowrium/GITCG-Bench-20261129) 的 battles 归档按 SHA-256 校验，流式读取前 256 局不同的 4.0 公开轨迹，每局最多抽 12 个行动阶段快照，末 32 局用于验证。只使用角色公开属性、当前回合及各区数量，不读取牌面、骰色或牌库顺序作为模型输入。旧规则的动作和局面转移不用于监督 7.2 策略。文本缓存仍为 7.2，旧版胜负只用于辅助训练。
+- 教师按无序牌组对划分，优化动作、胜负及下一决策时的公开手牌数。可用 `--extra` 追加独立归档的新教师对局，先记录更新前的命中数再并入训练，拒绝重复对局及与验证集配对重叠的数据。前两个阶段按各自的验证损失选取权重，包括第 0 轮。请把单独评测的对局排除在输入外。
+- PPO 使用当前策略双方独立采样，保留所有合法动作，以终局胜负为回报，减去采样前的胜率估计。每轮 8 局，每批数据更新两遍，裁剪范围 0.8 至 1.2，熵系数 0.01。检查 CPU 采样概率与 GPU 更新前的概率。两轮后 `best.pt` 是最后一次更新的候选权重，未按棋力筛选。评测遇到模拟器 invalid int32: NaN 时仅对该局最多重试两次，记录重试次数。
 
 ## 模型与数据边界
 
