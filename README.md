@@ -1,3 +1,7 @@
+AI绝赞Vibe Coding中……
+
+---
+
 # 七圣召唤 AI · Piovium
 
 [官网规则资料](docs/README.md) · [Agent 通过 MCP 对战](docs/mcp.md)
