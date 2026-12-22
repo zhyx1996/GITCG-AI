@@ -96,7 +96,8 @@ class Policy(nn.Module):
         return self.encoder.norm(x), value_input
 
     def forward(self, enc, enc_num, enc_keep, act, act_num, act_keep, entity_card,
-                move_card, targets, hist_verb, hist_cards, hist_num, res_owner, res_num, opp_kind, opp_card):
+                move_card, targets, hist_verb, hist_cards, hist_num, res_owner, res_num, opp_kind, opp_card,
+                act_resource=None):
         kind, side, elem, _, phase = enc.unbind(-1)
         board = (self.kind(kind) + self.side(side) + self.element(elem) + self.phase(phase)
                  + self.entity_num(scale(enc_num)) + self.cards(entity_card))
@@ -116,6 +117,8 @@ class Policy(nn.Module):
         verb, src, _, element, _ = act.unbind(-1)
         move = (self.verb(verb) + self.element(element) + self.cards(move_card)
                 + self.action_num(scale(act_num)))
+        if act_resource is not None:
+            move = move + F.linear(scale(act_resource), self.resource.weight)
         query = self.query(torch.cat((g[:, None].expand_as(move), gather(x, src), move), -1))
         for target in targets.unbind(-1):
             update = self.target_step(gather(x, target).flatten(0, 1),

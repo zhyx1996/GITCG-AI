@@ -2,6 +2,8 @@
 import argparse
 import atexit
 import json
+from hashlib import sha256
+from shutil import copyfile
 from pathlib import Path
 from queue import Empty, Queue
 from tempfile import TemporaryDirectory
@@ -50,13 +52,24 @@ class GameSeat:
         names[self.seat] = "agent"
         thread_initialize()
         try:
+            folder = output / self.game_id
             with TemporaryDirectory() as tmp:
-                report, rows = match(names, decks, seed, Path(tmp)/"game", checkpoint=checkpoint,
-                                     headless=True, controller=self.decide)
+                game = Path(tmp)/"game"
+                if opponent == "transformer":
+                    digest = sha256(Path(checkpoint).read_bytes()).hexdigest()
+                    report = match(names, decks, seed, game, checkpoint=checkpoint,
+                                   controller=self.decide)
+                    report["checkpoint_sha256"] = digest
+                    rows = [json.loads(line) for line in (game/"decisions.jsonl").read_bytes().splitlines()]
+                    folder.mkdir(parents=True)
+                    for name in ("spectator-private.json", "decisions.jsonl", "board.json"):
+                        copyfile(game/name, folder/name)
+                else:
+                    report, rows = match(names, decks, seed, game, checkpoint=checkpoint,
+                                         headless=True, controller=self.decide)
+                    folder.mkdir(parents=True)
             winner = report["winner"]
             result = "draw" if winner is None else "win" if winner == self.seat else "loss"
-            folder = output / self.game_id
-            folder.mkdir(parents=True)
             with (folder/"agent.jsonl").open("x", encoding="utf8") as stream:
                 for row in rows:
                     if row["provenance"]["seat"] == self.seat:
@@ -104,6 +117,9 @@ class GameSeat:
 
 
 def create_server(checkpoint=None, output=Path("runs/mcp")):
+    default = Path("runs/ppo-split-v1/F2/last.pt")
+    if checkpoint is None and default.is_file():
+        checkpoint = default
     server = FastMCP("Piovium", log_level="WARNING",
                      instructions="先查 rules 和 decks。只控制自己的座位，逐步调用 play，直到 finished。")
     cards = load_cards()

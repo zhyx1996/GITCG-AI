@@ -148,7 +148,7 @@ def frame(row,meta,move):
     return dict(seat=seat,teams=teams,label=label,round=s['round'],step=meta['step'],cost=move['features']['dice_cost'])
 
 def match(names,decks,seed,out,api=None,checkpoint=None,*,headless=False,selfplay=False,learner=None,rival=None,strategies=None,controller=None,no_shuffle=False):
-    if 'agent' in names and (not headless or names.count('agent')!=1 or not callable(controller)):
+    if 'agent' in names and (names.count('agent')!=1 or not callable(controller)):
         raise ValueError('one local controller required')
     if learner is not None:
         if not headless or learner not in (0,1) or names[learner]!='transformer' or not checkpoint or selfplay:

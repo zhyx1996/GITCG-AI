@@ -153,6 +153,30 @@ class NextTest(unittest.TestCase):
         self.assertEqual(result["auxiliary"].item(), 0.)
         torch.testing.assert_close(result["total"], result["value"]*.5)
 
+    def test_special_resources(self):
+        from .features import visible_resources
+        obs = {"player": [{"character": [{"special_energy_name": "fightingSpirit",
+                                          "energy": 5, "max_energy": 3}]},
+                          {"character": [{"special_energy_name": "serpentsSubtlety",
+                                          "energy": 4, "max_energy": 7}]}]}
+        for seat, skill, cap, threshold, spent in [(0, 13153, 6, 3, 5), (1, 11163, 7, 2, 4)]:
+            row = copy.deepcopy(self.rows[0])
+            row["resources"] = visible_resources(obs, seat)
+            own, other = row["resources"]
+            self.assertEqual(other["owner"], "opponent/character/0")
+            self.assertEqual((own["cap"], own["threshold"]), (cap, threshold))
+            action = row["legal_actions"][0]
+            action.update(source=own["owner"], action_id=f"skill/{skill}", verb="use_skill")
+            before = batch([row], self.catalog)
+            action["special_energy_cost"] = threshold
+            after = batch([row], self.catalog)
+            self.assertEqual(after["act_resource"][0, 0, -4:].tolist(), [threshold, spent, 1, 1])
+            self.assertFalse(torch.equal(self.model(**before)[0], self.model(**after)[0]))
+        obs["player"][0]["character"] = [{"special_energy_name": "future"}]
+        unknown = visible_resources(obs, 0)[0]
+        self.assertEqual(unknown["value"], 0)
+        self.assertNotIn("cap", unknown)
+
     def test_variable_resources(self):
         row = self.rows[0]
         owner = next(e["ref"] for e in row["entities"] if e["kind"] == "character")

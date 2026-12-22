@@ -348,7 +348,14 @@ def run(args):
         if args.split_value:
             model.split_value()
         saved = torch.load(resume, weights_only=True, map_location="cpu")
-        require(saved["config"] == config, "resume configuration changed")
+        previous = saved["config"]
+        old_total = int(previous["total_games"])
+        require(previous == config or (
+            args.total_games > old_total and old_total % args.batch_games == 0
+            and saved["state"]["batch"] * args.batch_games == old_total
+            and saved["state"]["offset"] == 0
+            and dict(previous, total_games=str(args.total_games)) == config
+        ), "resume configuration changed")
         state = saved["state"]
         model.load_state_dict(saved["model"])
         optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr)

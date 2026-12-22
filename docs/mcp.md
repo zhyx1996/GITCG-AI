@@ -49,6 +49,8 @@ python -m nextgen.mcp_archive runs/mcp/<game-id> --out runs/training-material/<a
 
 ### DeepSeek Harness 提示词
 
+[完整版 · DSH 挑战 Transformer（视频与训练采集）](mcp-dsh.md) 包含三层计划、每次只提交一个动作、跨回合复核和终局归档要求。复赛时可在复制前更换种子。
+
 ```text
 你是《七圣召唤》的牌手。使用 Piovium MCP 工具完成一整局对战。
 先调用 rules 了解规则，再调用 decks 选择指定牌组，随后调用 start_game。
