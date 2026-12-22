@@ -97,7 +97,7 @@ class Policy(nn.Module):
 
     def forward(self, enc, enc_num, enc_keep, act, act_num, act_keep, entity_card,
                 move_card, targets, hist_verb, hist_cards, hist_num, res_owner, res_num, opp_kind, opp_card,
-                act_resource=None):
+                act_resource=None, *, return_tokens=False):
         kind, side, elem, _, phase = enc.unbind(-1)
         board = (self.kind(kind) + self.side(side) + self.element(elem) + self.phase(phase)
                  + self.entity_num(scale(enc_num)) + self.cards(entity_card))
@@ -113,6 +113,8 @@ class Policy(nn.Module):
         g = x[:, 0]
         value_logits = self.value(value_input).squeeze(-1)
         if act.size(1) == 0:
+            if return_tokens:
+                raise ValueError("preview requires action candidates")
             return None, value_logits, self.public_count(g)
         verb, src, _, element, _ = act.unbind(-1)
         move = (self.verb(verb) + self.element(element) + self.cards(move_card)
@@ -127,7 +129,10 @@ class Policy(nn.Module):
         context = self.cross(self.query_norm(query), x, x, key_padding_mask=~keep, need_weights=False)[0]
         actions = self.compare(query + context, src_key_padding_mask=~act_keep)
         logits = self.policy(actions).squeeze(-1).masked_fill(~act_keep, -torch.inf)
-        return logits, value_logits, self.public_count(g)
+        outputs = logits, value_logits, self.public_count(g)
+        if return_tokens:
+            return outputs, actions, x
+        return outputs
 
 
 def losses(output, rows, *, aux_weight=.1):

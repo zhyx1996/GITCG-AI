@@ -17,11 +17,12 @@ from agents.adapters import DECKS, Script, board, desc, key, EL
 from agents.bettergi_catalog import load_strategies
 from agents.bettergi_runtime import BetterGIStrategyBot, CHARACTER_IDS, ALIASES
 from agents.bench import Bench
+from agents.openshen import OpenShen
 from agents.inference import Inference, VERSION
 from .pool import DeckPool
 from .spectator import Recorder
 
-KINDS=('rule','expert','dstcg','bench','llm','transformer','bettergi')
+KINDS=('rule','openshen','expert','dstcg','bench','llm','transformer','bettergi')
 
 def public_state(pb):
     from google.protobuf.json_format import MessageToDict
@@ -53,7 +54,14 @@ class Player(Seat):
             if self.run.recorder is not None:
                 self.run.recorder.mark()
                 self.run.snapshots.append(public_state(self.run.viewer.latest))
-            return self.act(req)
+            reply = self.act(req)
+            if getattr(self.run, "preview_labels", False):
+                from nextgen.preview import extract
+                row = self.pending[-1]
+                row["preview_v1"] = extract(req, player_view(self.latest, self.seat), self.seat)
+                if len(row["preview_v1"]) != len(row["legal_actions"]):
+                    raise ValueError("preview candidate mismatch")
+            return reply
         except Exception as exc:
             self.errors.append(str(exc)[:380])
             from gitcg import ActionResponse
@@ -61,6 +69,8 @@ class Player(Seat):
 
     def on_choose_active(self,req):
         bot=self.run.bots[self.seat]
+        if isinstance(bot,OpenShen):
+            return ChooseActiveResponse(active_character_id=bot.active(self.latest.player[self.seat],req.candidate_ids))
         if self.run.decks[self.seat]=='consecrated' and not self.past:
             c=self.latest.player[self.seat].character[1]
             if c.id in req.candidate_ids:return ChooseActiveResponse(active_character_id=c.id)
@@ -73,6 +83,7 @@ class Player(Seat):
 
     def on_switch_hands(self,req):
         b=self.run.bots[self.seat]
+        if isinstance(b,OpenShen):return SwitchHandsResponse(removed_hand_ids=b.redraw(self.latest.player[self.seat].hand_card))
         if self.run.names[self.seat]=='expert':
             hand=self.latest.player[self.seat].hand_card
             if len(hand)==5:
@@ -93,6 +104,7 @@ class Player(Seat):
 
     def pick_dice(self,req):
         b=self.run.bots[self.seat]
+        if isinstance(b,OpenShen):return RerollDiceResponse(dice_to_reroll=b.reroll(self.latest.player[self.seat]))
         if self.run.names[self.seat]=='expert':
             dice=self.latest.player[self.seat].dice
             try:
@@ -118,6 +130,8 @@ class Match(Run):
         elif kind=='transformer':
             i=bot.decide(dict(schema=VERSION,request_id=meta['step'],row=row))['action']
             reason='checkpoint/top-p' if bot.trained else 'random-init/top-p'
+            # Log the actual behavior probability after nucleus filtering.
+            meta.update(sampling_top_p=bot.top_p, sampling_logp=bot.last_logp)
             if bot.top_p == 1.:
                 reason='full-policy'
                 meta['old_logp']=bot.last_logp
@@ -147,7 +161,11 @@ def frame(row,meta,move):
     if verb=='switch':label+=' · '+s['characters'][int(move['target'].split('/')[-1])]['name']
     return dict(seat=seat,teams=teams,label=label,round=s['round'],step=meta['step'],cost=move['features']['dice_cost'])
 
-def match(names,decks,seed,out,api=None,checkpoint=None,*,headless=False,selfplay=False,learner=None,rival=None,strategies=None,controller=None,no_shuffle=False):
+def match(names,decks,seed,out,api=None,checkpoint=None,*,headless=False,selfplay=False,learner=None,rival=None,strategies=None,controller=None,no_shuffle=False,full_policy=False,preview_labels=False,duel_weights=None):
+    if duel_weights is not None:
+        if (names != ['transformer']*2 or not headless or learner is not None or selfplay
+                or checkpoint or rival or len(duel_weights)!=2 or not all(duel_weights)):
+            raise ValueError('duel requires two seat-ordered weights and evaluation mode')
     if 'agent' in names and (names.count('agent')!=1 or not callable(controller)):
         raise ValueError('one local controller required')
     if learner is not None:
@@ -170,6 +188,7 @@ def match(names,decks,seed,out,api=None,checkpoint=None,*,headless=False,selfpla
         else:args,client=arguments([]),None
         args.exclude=[]
         run=Match(args,out,client)
+        run.preview_labels = preview_labels
         if client and args.reference_budget:
             from teacher.flash import Meter
             run.send=Meter(client,limit=args.reference_budget*10_000_000)
@@ -184,14 +203,17 @@ def match(names,decks,seed,out,api=None,checkpoint=None,*,headless=False,selfpla
                 if n=='expert' and d['id'] not in set(DECKS)-{'bench'}:raise ValueError('unsupported expert deck')
                 b=Script(n,d['id'])
                 stack.callback(b.close)
+            elif n=='openshen':b=OpenShen()
             elif n=='bench':
                 if d['id']!='bench':raise ValueError('bench deck required')
                 b=Bench()
             elif n=='transformer':
                 training = selfplay or learner==len(run.bots)
                 weights = checkpoint if learner is None or training else rival
-                b=Inference(seed+len(run.bots)*1000003 if training else seed,weights,
-                            top_p=1. if training else .8)
+                if duel_weights is not None:
+                    weights = duel_weights[len(run.bots)]
+                b=Inference(seed+len(run.bots)*1000003 if training or duel_weights else seed,weights,
+                            top_p=1. if training or full_policy else .8)
             elif n=='bettergi':
                 if not strategies or not strategies[len(run.bots)]:
                     raise ValueError('bettergi requires a strategy for each seat')

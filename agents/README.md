@@ -1,4 +1,4 @@
-# 七类行动策略与公开回放
+# 八类行动策略与公开回放
 
 从仓库根目录运行。先按[主文档](../README.md)安装 Python 依赖并运行资源准备。使用 BetterGI 策略需要 Node.js（验证版本 24）。第三方脚本和权重仅下载到被忽略的本地目录，不随仓库再分发。
 
@@ -17,6 +17,7 @@ python -m arena.showcase
 | 名称 | 来源及边界 |
 |---|---|
 | rule | 固定优先级，先技能再出牌，适合作接口对照。 |
+| openshen | [Open-Shen 默认行为树](https://github.com/KingRainbow44/Open-Shen/tree/9fdc74e6d4e25f88d78d42938186544ab8aed368/crates/open-shen-gcg-engine/src/ai) 的 Python 适配，使用 Piovium 合法动作。|
 | expert | [临场变招 2.1.4](https://github.com/babalae/bettergi-scripts-list/tree/67812d0863ca7a414d8ff943a4059f06e12fefbe/repo/js/七圣召唤全自动打牌（实时计算临场变招）)，巨鲸也是咸鱼，作者注明 GPL-3.0。仅执行对应牌手的 core 和 strategy，接入换牌、重投和行动，使用模拟器观测更新记忆。可用牌组 raiden、iansan、moonbloom、mozailu、ailin、consecrated。脚本建议无法映射时计入 fallback。 |
 | dstcg | [牌圣 2.4.0](https://github.com/babalae/bettergi-scripts-list/tree/67812d0863ca7a414d8ff943a4059f06e12fefbe/repo/js/DSTCG)，提瓦特钓鱼玳师。使用原始向量函数、MLP 参数、专家评分和选择逻辑。候选由 Piovium 提供，伤害、反应、手牌价值、威胁和场上状态特征由适配器近似计算，无法保证与原版完全一致。 |
 | bench | [GITCG-Bench](https://huggingface.co/datasets/Meowrium/GITCG-Bench-20261129) 标注 AGPL-3.0。采用 Qwen3.8 Flash d2 r1 通用计划 d1e9283f90bb（班尼特、刻晴、可莉）。解释器按步检查 28 条规则与 5 个意图，威胁和斩杀为估算，未复刻原版预测、采样、意图持续状态及对手专用分支。原计划按 4.0 生成，实际执行 7.2。 |
@@ -72,3 +73,17 @@ python -m arena.studio $match.FullName --spectator --port 8723
 访问 http://127.0.0.1:8723/ 。服务只监听本地回环地址，其他本机程序也能访问。录屏会展示双方手牌及骰面，不要分享包含私有数据的整个目录。
 
 新录制的观战从发牌前开始，依次展示起手换牌、首发角色、每回合投骰和重投。顶部标注换牌数、出战角色与选中重投的骰面（万代表万能元素）。原版观战模式隐藏玩家操作弹窗。旧版全知记录从发牌后开始，缺失的重投骰面仅显示数量。调用 Piovium web-ui 的 createClient 和 oppController，运行时在内存中启用 spectatorMode，并等待 notify 队列完成。无需修改安装包。播放间隔是每个行动前的停留时间，结算动画保持原速。暂停等待当前事件播完。拖动、方向键和 Home 定位到行动前快照，跳过的事件不会补播，内置历史可能与定位后进度不一致。需要完整历史时刷新页面后顺序播放。旧的 board.json 无法补出结算过程。
+
+
+## Open-Shen 默认策略
+
+参考 Open-Shen（AGPL-3.0）默认行为树的优先级独立实现。起手换重复牌，保留万能骰和存活角色对应的元素骰，按血量与可用骰数选出战。技能按指定元素和能量费用加分，随后考虑出牌、切换到能攻击的角色、每回合至多一次调和及结束。分数相同时技能优先于出牌。同类同分目标取首个合法候选。仅使用行动方可见信息。
+
+未加载 NPC 专属 XML、CardAi、SkillAi 和目标排序表。支付使用 Piovium 推荐组合，切人后的技能可用性按公开卡面费用估算，无法完整预判减费和特殊状态。评测代表本适配版。
+
+```sh
+python -m arena.match --p1 openshen --deck1 iansan --p2 expert --deck2 iansan
+python -m arena.openshen_eval --checkpoint runs/ppo-g-v1/G1/last.pt --out runs/openshen-example
+```
+
+MCP 重启后可指定 `opponent="openshen"`。默认评测对四个对手各用六套预组、三种种子、双方相同洗牌顺序并换座。输出逐局 games.jsonl 和汇总 summary.json，胜负均从 openshen 视角统计。

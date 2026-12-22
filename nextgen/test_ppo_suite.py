@@ -14,6 +14,15 @@ from .ppo_suite import arrange_cards, gae_advantages
 
 
 class PpoSuiteTest(unittest.TestCase):
+    def test_openshen_pool(self):
+        from collections import Counter
+        from .ppo_suite import training_pool, OPPONENTS
+        self.assertEqual(training_pool(256, False), OPPONENTS)
+        self.assertEqual(Counter(training_pool(256, True)),
+                         dict(expert=103, history=64, recent=38, openshen=38, dstcg=13))
+        decks = plan_decks(random.Random(42), DeckPool(), "openshen", 0)
+        self.assertNotEqual(sorted(decks[0]["characters"]), sorted(decks[1]["characters"]))
+
     def test_arrangement_is_stable_and_seat_specific(self):
         deck = dict(cards=[1, 2, 3, 4], id="test")
         first = arrange_cards(deck, 7, 0)

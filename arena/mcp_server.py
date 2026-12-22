@@ -58,7 +58,7 @@ class GameSeat:
                 if opponent == "transformer":
                     digest = sha256(Path(checkpoint).read_bytes()).hexdigest()
                     report = match(names, decks, seed, game, checkpoint=checkpoint,
-                                   controller=self.decide)
+                                   controller=self.decide, full_policy=True)
                     report["checkpoint_sha256"] = digest
                     rows = [json.loads(line) for line in (game/"decisions.jsonl").read_bytes().splitlines()]
                     folder.mkdir(parents=True)
@@ -152,7 +152,7 @@ def create_server(checkpoint=None, output=Path("runs/mcp")):
         return {str(key): cards.get(str(key), "未知") for key in ids}
 
     @server.tool()
-    def start_game(deck: str, opponent: Literal["rule", "dstcg", "expert", "transformer"]="rule",
+    def start_game(deck: str, opponent: Literal["rule", "dstcg", "expert", "transformer", "openshen"]="rule",
                    opponent_deck: str | None=None, seat: Literal[0, 1]=0,
                    seed: Annotated[int, Field(ge=1, le=2147483647)]=8173,
                    concise: bool=False) -> dict[str, Any]:

@@ -26,6 +26,17 @@ EXPERTS = ("raiden", "iansan", "moonbloom", "mozailu", "ailin", "consecrated")
 OPPONENTS = ["expert"] * 154 + ["dstcg"] * 38 + ["rule"] * 26 + ["transformer"] * 38
 
 
+def training_pool(size, with_openshen):
+    if not with_openshen:
+        return OPPONENTS[:]
+    # Largest remainder rounding, including nonstandard batch sizes.
+    weights = dict(expert=40, history=25, recent=15, openshen=15, dstcg=5)
+    counts = {k: size*w//100 for k,w in weights.items()}
+    for k in sorted(weights, key=lambda k: -(size*weights[k] % 100))[:size-sum(counts.values())]:
+        counts[k] += 1
+    return [k for k,n in counts.items() for _ in range(n)]
+
+
 def arrange_cards(deck, seed, seat):
     result = dict(deck)
     indexed = sorted(enumerate(deck["cards"]), key=lambda pair: sha256(
@@ -56,6 +67,8 @@ def choose_deck(rng, arena, kind, opponent_deck):
 
 
 def plan_decks(rng, arena, opponent, index):
+    if opponent == "openshen":
+        return arena.pair(rng)
     if opponent == "expert":
         rival = dict(DECKS[rng.choice(EXPERTS)])
         pick = index % 10
@@ -163,7 +176,7 @@ def update(model, optimizer, rows, advantages, catalog, device, epochs, bc=None)
             loss -= .01 * policy.entropy().mean()
             if bc is not None:
                 imitation = bc(model)
-                metrics["bc_nll"] += imitation.detach().item() * len(group)
+                metrics["aux_loss" if hasattr(bc,"digest") else "bc_nll"] += imitation.detach().item() * len(group)
                 loss = loss + bc.weight * imitation
             require(torch.isfinite(loss).item(), "invalid PPO loss")
             optimizer.zero_grad(set_to_none=True)
@@ -202,7 +215,7 @@ def eval_play(job):
     names, decks = seats(seed, agent, seat, learner_deck, rival_deck)
     try:
         with TemporaryDirectory() as tmp:
-            result, _ = match(names, decks, seed, Path(tmp) / "match",
+            result, records = match(names, decks, seed, Path(tmp) / "match",
                               checkpoint=checkpoint, headless=True, no_shuffle=True)
     except RuntimeError as error:
         message = retryable_engine_error(error)
@@ -213,7 +226,11 @@ def eval_play(job):
     require(result["agents"][1-seat] == agent and result["agents"][seat] == "transformer"
             and result["decks"][seat] == learner_deck["id"]
             and result["decks"][1-seat] == rival_deck["id"], "invalid matchup")
-    return dict(seed=seed, agents=result["agents"], decks=result["decks"],
+    turns = [r for r in records if r["provenance"]["seat"] == seat]
+    rich = [r for r in turns if r["entities"][0]["features"].get("dice_count",0)>=6]
+    return dict(high_dice=len(rich), early_end=sum(r["provenance"]["verb"]=="end_round" for r in rich),
+                skills=sum(r["provenance"]["verb"]=="use_skill" for r in turns),
+                seed=seed, agents=result["agents"], decks=result["decks"],
                 winner=result["winner"], checkpoint=str(checkpoint),
                 opponent=opponent, seat=seat, won=result["winner"] == seat,
                 steps=result["steps"], rounds=result["rounds"])
@@ -334,21 +351,39 @@ def run(args):
     if args.bc_weight:
         from .ppo_bc import ExpertBatches
         teacher = ExpertBatches(catalog,args.bc_weight)
+    if args.mcp_group:
+        from .ppo_mcp import MCPBatches
+        teacher = MCPBatches(catalog, args.mcp_group=="G2")
     arena = load_arena(args.pool)
     args.out.mkdir(parents=True, exist_ok=True)
     state_path = args.out / "state.json"
     resume = args.out / "resume.pt"
     config = {k: str(v) for k,v in vars(args).items() if k != "workers"}
+    # Old checkpoints have no pool flag. Keep their exact RNG schedule on resume.
+    use_shen = args.openshen_pool
+    if use_shen is None:
+        use_shen = not (args.matched or args.mcp_group)
+    if not use_shen:
+        config.pop("openshen_pool")
+    else:
+        config["openshen_pool"] = "v1"
+    if args.mcp_group:
+        config["mcp_hash"] = teacher.digest
+    else:
+        config.pop("mcp_group")
     config["initial_hash"] = sha256(args.initialize.read_bytes()).hexdigest()
     config["pool_hash"] = sha256(args.pool.read_bytes()).hexdigest()
     current_path = args.out / "current.pt"
     initial_path = args.out / "initial.pt"
     model = Policy().to(device).eval()
     if resume.exists():
-        if args.split_value:
+        if args.split_value and model.critic is None:
             model.split_value()
         saved = torch.load(resume, weights_only=True, map_location="cpu")
         previous = saved["config"]
+        if args.openshen_pool is None and "openshen_pool" not in previous:
+            config.pop("openshen_pool", None)
+            use_shen = False
         old_total = int(previous["total_games"])
         require(previous == config or (
             args.total_games > old_total and old_total % args.batch_games == 0
@@ -365,7 +400,7 @@ def run(args):
     else:
         require(not any(args.out.iterdir()), "new PPO run requires an empty directory")
         model.restore(args.initialize)
-        if args.split_value:
+        if args.split_value and model.critic is None:
             model.split_value()
         optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr)
         save_model(model, initial_path)
@@ -399,10 +434,12 @@ def run(args):
             folder.mkdir(exist_ok=True)
             rng = random.Random(args.payload_seed + batch * args.batch_games)
             game_count = min(args.batch_games, args.total_games - batch * args.batch_games)
-            opponents = OPPONENTS[:]
+            opponents = training_pool(args.batch_games, use_shen)
             if args.matched:
                 require(args.batch_games==128,"matched schedule expects 128 games")
                 opponents = ["expert"]*26 + ["rule"]*38 + ["dstcg"]*38 + ["transformer"]*26
+            if args.mcp_group and not use_shen:
+                opponents = ["expert"]*115 + ["dstcg"]*38 + ["rule"]*26 + ["history"]*51 + ["recent"]*26
             rng.shuffle(opponents)
             jobs = []
             frozen = [session for session in state["history"] if session["checkpoint"] !=
@@ -414,6 +451,10 @@ def run(args):
                          frozen[rng.randrange(len(frozen))]["checkpoint"])
                 if args.matched:
                     rival = rng.choice([str(args.initialize),"runs/gpu500/best.pt"])
+                if opponent in ("history","recent"):
+                    rival = (state["history"][-1]["checkpoint"] if opponent=="recent" else
+                             rng.choice([str(args.initialize),"runs/scale5000-v1/E/best.pt","runs/gpu500/best.pt"]))
+                    opponent = "transformer"
                 learner = str(current_path)
                 decks = plan_decks(rng, arena, opponent, index)
                 jobs.append((seed, opponent, index % 2, rival, learner, decks))
@@ -432,6 +473,8 @@ def run(args):
             progression = dict(batch=batch + 1, games=(batch + 1) * args.batch_games,
                                opponents=dict(Counter(row[1] for row in jobs)),
                                checkpoint=str(current_path))
+            if use_shen:
+                progression["pool_roles"] = dict(Counter(opponents[:game_count]))
             write_json(folder / "progress.json", progression)
             if (batch + 1) * args.batch_games % args.eval_every:
                 state["batch"] = batch + 1
@@ -474,10 +517,13 @@ def main():
     parser.add_argument("--device", choices=["cuda"], default="cuda")
     parser.add_argument("--inference-gpu", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--bc-weight",type=float,default=0.)
+    parser.add_argument("--mcp-group",choices=["G1","G2"])
     parser.add_argument("--matched",action="store_true")
     parser.add_argument("--split-value", action="store_true")
     parser.add_argument("--eval-seed",type=int,default=35100)
+    parser.add_argument("--openshen-pool", action=argparse.BooleanOptionalAction, default=None)
     args = parser.parse_args()
+    require(not (args.matched and args.openshen_pool), "matched uses its fixed historical pool")
     require(args.batch_games % args.update_games == 0, "batch must divide into updates")
     require(args.eval_every % args.batch_games == 0, "evaluation must align with batches")
     require(args.total_games % args.eval_every == 0, "evaluation boundary required")
