@@ -32,7 +32,7 @@ def costs(items):
     cost = Counter()
     for part in items:
         # Missing scalar fields are protobuf zeros. Type 0 is unaligned, 8 is aligned.
-        cost[integer(part.get("type", 0), 0, 10)] += integer(part.get("count", 0))
+        cost[integer(part.get("type", 0), 0, 11)] += integer(part.get("count", 0))
     return cost
 
 
@@ -153,6 +153,8 @@ def encode_view(seat, obs, candidates, *, allow_legend=False):
                  fast=int(bool(raw.get("is_fast"))), elemental_cost=sum(cost[k] for k in fixed),
                  payment_count=len(payment), **dice_features("payment_", payment))
         action = dict(verb=VERBS[kind], features=f)
+        if cost[11]:  # Engine-managed resource; preserve the checkpoint feature layout.
+            action["special_energy_cost"] = cost[11]
         if fixed:
             action["element"] = element(fixed[0])
         targets = [find(t)["ref"] for t in data.get("target_ids", [])]
@@ -196,8 +198,9 @@ def response_for(candidates, position):
 
 
 def convert(game, *, allow_legend=False):
-    require((game["schema"], game["package"], game["engine"], game["rules"]) ==
-            ("piovium-trace-v1", "0.22.1", "0.22.1", "v7.2.0"), "unsupported trace")
+    require(game["schema"] == "piovium-trace-v1" and game["rules"] == "v7.2.0"
+            and game["package"] == game["engine"]
+            and game["engine"] in ("0.22.1", "0.23.0"), "unsupported trace")
     winner = game["winner"]
     if winner is not None:
         integer(winner, 0, 1)

@@ -4,7 +4,7 @@
 
 `nextgen.stages value --split-value` 从六层模型复制末两层和最终归一化层给价值分支。价值预训练只更新该分支和价值头。后续 `nextgen.stages ppo` 自动识别分支并联合更新，包括共享的前四层。旧权重仍使用原网络。
 
-基于 [Piovium](https://github.com/piovium/genius-invokation) 的无界面对战、教师决策采集和实体 Transformer 实验。使用 `gitcg==0.22.1` 和规则 7.2。只处理模拟器的行动选择，不连接游戏客户端。仓库不包含正式训练权重。
+基于 [Piovium](https://github.com/piovium/genius-invokation) 的无界面对战、教师决策采集和实体 Transformer 实验。使用 `gitcg==0.23.0` 和规则 7.2。只处理模拟器的行动选择，不连接游戏客户端。仓库不包含正式训练权重。
 
 **直接阅读**　[七类 AI 对战与模拟器回放](agents/README.md) ·　[50 局复盘与评测](evaluation/README.md) · [卡组数据](data/arena/import.json) · [第三方来源](NOTICE.md)
 

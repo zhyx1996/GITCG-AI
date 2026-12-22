@@ -147,7 +147,7 @@ def frame(row,meta,move):
     if verb=='switch':label+=' · '+s['characters'][int(move['target'].split('/')[-1])]['name']
     return dict(seat=seat,teams=teams,label=label,round=s['round'],step=meta['step'],cost=move['features']['dice_cost'])
 
-def match(names,decks,seed,out,api=None,checkpoint=None,*,headless=False,selfplay=False,learner=None,rival=None,strategies=None,controller=None):
+def match(names,decks,seed,out,api=None,checkpoint=None,*,headless=False,selfplay=False,learner=None,rival=None,strategies=None,controller=None,no_shuffle=False):
     if 'agent' in names and (not headless or names.count('agent')!=1 or not callable(controller)):
         raise ValueError('one local controller required')
     if learner is not None:
@@ -199,6 +199,12 @@ def match(names,decks,seed,out,api=None,checkpoint=None,*,headless=False,selfpla
             else:b=None
             run.bots.append(b)
         cp=CreateParam(*(DeckPool.to_deck(d) for d in decks),version=RULES)
+        # Piovium 7.2 shuffles the initial piles with Math.random instead of the
+        # seeded state RNG. Evaluation disables only that shuffle so the state
+        # seed and deterministic policies reproduce the complete game.
+        if no_shuffle:
+            cp.set_attr(low_level.ATTR_CREATEPARAM_NO_SHUFFLE_0,1)
+            cp.set_attr(low_level.ATTR_CREATEPARAM_NO_SHUFFLE_1,1)
         cp.set_attr(low_level.ATTR_STATE_CONFIG_RANDOM_SEED,seed)
         game=Game(create_param=cp)
         errors,pending=[],[]

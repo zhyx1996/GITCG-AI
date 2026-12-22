@@ -7,6 +7,7 @@ import io
 import json
 from pathlib import Path
 import platform
+from importlib.metadata import version
 
 import torch
 from bridge import export, require, response_for
@@ -30,7 +31,8 @@ def prepare(seed, replay):
     if replay:
         from baseline.baseline import run
         for _ in range(2):
-            require(run(seed) == game, "Piovium trace mismatch")
+            actual = run(seed)
+            require(actual == dict(game, package=version("gitcg"), engine=version("gitcg")), "Piovium trace mismatch")
     dst = OUTPUT / f"seed-{seed}.jsonl"
     export(src, dst)
     samples = read_rows(dst)
@@ -111,7 +113,7 @@ def main():
     rows = train + holdout
     stats = dict(
         purpose="CPU wiring check only", python=platform.python_version(), torch=torch.__version__,
-        device=str(next(loaded.parameters()).device), rules="v7.2.0", gitcg="0.22.1",
+        device=str(next(loaded.parameters()).device), rules="v7.2.0", fixture_gitcg="0.22.1", gitcg=version("gitcg"),
         replays_per_fixture=2 if args.replay else 0, trace_sha256=HASHES,
         candidates=dict(Counter(a["verb"] for r in rows for a in r["legal_actions"])),
         chosen=dict(Counter(r["legal_actions"][r["chosen"]]["verb"] for r in rows)),

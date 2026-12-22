@@ -14,6 +14,16 @@ def encode(step):
 
 
 class TestBridge(unittest.TestCase):
+    def test_special_energy_payment(self):
+        from bridge import costs, check_payment, dice_cost
+        fee = costs([dict(type=3, count=4), dict(type=11, count=3)])
+        self.assertEqual((dice_cost(fee), fee[11]), (4, 3))
+        check_payment(fee, [3]*4, [3]*4)
+        with self.assertRaises(ValueError):
+            check_payment(fee, [], [3]*4)
+        with self.assertRaises(ValueError):
+            costs([dict(type=12, count=1)])
+
     @classmethod
     def setUpClass(cls):
         torch.set_num_threads(1)
@@ -22,6 +32,12 @@ class TestBridge(unittest.TestCase):
         cls.train, cls.hold = map(convert, cls.games)
         cls.rows = cls.train + cls.hold
         cls.vocab = collect_vocab(cls.train)
+
+    def test_engine_upgrade(self):
+        game = dict(self.games[0], package="0.23.0", engine="0.23.0")
+        self.assertEqual(len(convert(game)), len(self.train))
+        with self.assertRaises(ValueError):
+            convert(dict(game, engine="0.22.1"))
 
     def test_all_candidates_and_labels(self):
         self.assertEqual((len(self.train), len(self.hold)), (103, 118))

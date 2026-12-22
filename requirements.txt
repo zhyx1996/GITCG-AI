@@ -1,4 +1,4 @@
-gitcg==0.22.1
+gitcg==0.23.0
 torch==2.8.0
 numpy>=1.26,<3
 requests>=2.32,<3

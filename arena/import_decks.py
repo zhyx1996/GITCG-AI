@@ -47,7 +47,7 @@ def version_key(version):
 
 def rebuild():
     OUT.mkdir(parents=True, exist_ok=True)
-    require(low_level.version() == "0.22.1", "engine mismatch")
+    require(low_level.version() == "0.23.0", "engine mismatch")
     am_path = SOURCE / "registry.npmmirror.com.tgz"
     require(sha256(am_path.read_bytes()).hexdigest() == ASSET_HASH, "unexpected assets archive")
     with tarfile.open(am_path) as am:

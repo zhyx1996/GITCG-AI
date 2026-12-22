@@ -1,5 +1,6 @@
 """Small value, teacher and on-policy experiments; checkpoints are kept separate."""
 import argparse
+from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 import json
 from pathlib import Path
@@ -67,6 +68,14 @@ def teacher_split(folder, extra=None):
     return train,val,fresh
 
 
+def action_family(row):
+    actions = row.get("legal_actions", [])
+    chosen = row.get("chosen", -1)
+    if not isinstance(chosen, int) or not 0 <= chosen < len(actions):
+        return "invalid"
+    return actions[chosen].get("verb", "unknown")
+
+
 def supervised(model, catalog, args):
     value = args.stage=="value"
     if value:
@@ -78,7 +87,10 @@ def supervised(model, catalog, args):
         print('games',len(games),'held',split,flush=True)
     else:
         train,val,fresh = teacher_split(args.data,args.extra)
-    optimizer = torch.optim.AdamW(model.parameters(),lr=1e-5 if value else 3e-5)
+    trainable = [p for p in model.parameters() if p.requires_grad]
+    if not trainable:
+        raise ValueError("no trainable parameters")
+    optimizer = torch.optim.AdamW(trainable,lr=args.lr if args.lr is not None else (1e-5 if value else 3e-5))
     metrics = dict(train=len(train),validation=len(val),history=[])
     if not value and fresh:
         model.eval()
@@ -106,12 +118,15 @@ def supervised(model, catalog, args):
                         loss = F.cross_entropy(out[0],targets)
                         if baseline:
                             aux = losses(tuple(t[baseline] for t in out),[group[i] for i in baseline])
-                            loss = loss + (.5*aux["value"]+.1*aux["auxiliary"])*len(baseline)/len(group)
+                            loss = loss + (args.value_weight*aux["value"]+args.aux_weight*aux["auxiliary"])*len(baseline)/len(group)
                     else:
-                        loss = losses(out,group)["total"]
+                        result = losses(out,group)
+                        loss = result["imitation"] + args.value_weight*result["value"] + args.aux_weight*result["auxiliary"]
                 update(model,optimizer,loss)
         model.eval()
         total = hits = 0
+        families = Counter()
+        family_hits = Counter()
         with torch.no_grad():
             for x,group in validation:
                 scores,values,_ = model(**x)
@@ -123,8 +138,15 @@ def supervised(model, catalog, args):
                     target = torch.tensor([r["chosen"] for r in group],device=DEVICE)
                     total += F.cross_entropy(scores,target,reduction="sum").item()
                     hits += (scores.argmax(-1)==target).sum().item()
+                    for index, row in enumerate(group):
+                        family = action_family(row)
+                        families[family] += 1
+                        family_hits[family] += int(scores[index].argmax().item() == row["chosen"])
         score = total/len(val)
-        metrics["history"].append(dict(loss=score,accuracy=hits/len(val)))
+        by_family = {family: {"rows": families[family],
+                             "accuracy": family_hits[family] / families[family]}
+                     for family in sorted(families)}
+        metrics["history"].append(dict(loss=score,accuracy=hits/len(val),by_family=by_family))
         print(epoch,metrics["history"][-1],flush=True)
         if epoch == 0 or score < best:
             best = score
@@ -178,7 +200,11 @@ def ppo(model,catalog,args):
                 from agents.adapters import DECKS
                 presets = sorted(set(DECKS)-{'bench'})
                 for i,(seed,decks,current) in enumerate(jobs):
-                    opponent = ('rule','dstcg','expert','transformer')[i//2]
+                    if getattr(args, "expert_heavy", False):
+                        opponent = ('expert', 'expert', 'expert', 'rule',
+                                    'dstcg', 'transformer')[i % 6]
+                    else:
+                        opponent = ('rule','dstcg','expert','transformer')[i//2]
                     if opponent=='expert':
                         decks = [DECKS[presets[iteration%len(presets)]]]*2
                     jobs[i] = (seed,decks,current,i%2,opponent,args.checkpoint)
@@ -226,8 +252,15 @@ def main():
     parser.add_argument("--extra",type=Path,help="disjoint additional teacher archive for training only")
     parser.add_argument('--games',type=int)
     parser.add_argument('--mixed',action='store_true')
+    parser.add_argument('--expert-heavy',action='store_true',
+                        help='use expert as the primary mixed-PPO opponent')
     parser.add_argument('--head-only',action='store_true')
     parser.add_argument('--split-value',action='store_true')
+    parser.add_argument('--freeze-layers',type=int,default=0,
+                        help='freeze this many encoder layers from the input side')
+    parser.add_argument('--value-weight',type=float,default=.5)
+    parser.add_argument('--aux-weight',type=float,default=.1)
+    parser.add_argument('--lr',type=float)
     parser.add_argument('--device',choices=['auto','cpu','cuda'],default='auto')
     args = parser.parse_args()
     if args.split_value and (args.head_only or args.stage != "value"):
@@ -256,6 +289,11 @@ def main():
         if args.split_value:
             model.critic.requires_grad_(True)
             model.critic_norm.requires_grad_(True)
+    if args.freeze_layers:
+        if not 0 <= args.freeze_layers < len(model.encoder.layers):
+            parser.error("--freeze-layers must be between 0 and the number of encoder layers - 1")
+        for layer in model.encoder.layers[:args.freeze_layers]:
+            layer.requires_grad_(False)
     model.to(DEVICE)
     catalog = Catalog()
     runner = ppo if args.stage=="ppo" else supervised

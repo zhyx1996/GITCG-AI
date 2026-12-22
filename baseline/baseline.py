@@ -11,7 +11,7 @@ from gitcg import (
     SwitchHandsResponse, low_level,
 )
 
-ENGINE = "0.22.1"
+ENGINE = "0.23.0"
 RULES = "v7.2.0"
 PROTOCOL = "piovium-trace-v1"
 # Known starter characters and shared, unrestricted support/food/event cards.
@@ -84,7 +84,7 @@ class Baseline(Player):
             kind = act.WhichOneof("action")
             if kind in priorities:
                 payment = list(act.auto_selected_dice)
-                if len(payment) == sum(x.count for x in act.required_cost if x.type not in (9, 10)):
+                if len(payment) == sum(x.count for x in act.required_cost if 0 <= x.type <= 8):
                     energy = sum(x.count for x in act.required_cost if x.type == 9)
                     choices.append((priorities[kind], -energy, -len(payment),
                                     i, len(legal) - 1, payment))

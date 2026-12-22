@@ -37,3 +37,23 @@ python -m nextgen.evaluate runs/awr01/best.pt runs/awr02/last2/best.pt --interme
 补采轮换六套预设，分别安排临场变招跨卡组对战、对阵 DSTCG、镜像和对阵规则 Bot。离线训练按原来的无序牌组对重新划分，不使用补采文件里的顺序分组。
 
 `--paired` 先训练一次价值头，再将权重复制给两组。两组使用相同的优势权重、初始策略和批次顺序。两组动作头学习率均为 5e-5，`last2` 同时以 8e-6 更新编码器末两层。价值分支保留这两层的冻结副本。评测结果中 `previous` 对应上一轮，`heads` 对应仅更新输出头，`selected` 对应解冻版。
+
+## 策略恢复和动作平衡实验
+
+可以从离线强化学习模型开始，冻结前四层，只更新后两层、动作交互模块和策略头。`--value-weight 0` 会关闭价值损失，避免价值梯度继续干扰动作策略。
+
+```powershell
+python -m nextgen.stages teacher runs/awr01/best.pt runs/next-policy-recovery-r1 `
+  --data runs/training-material/all-llm-dedup-20261221 `
+  --freeze-layers 4 --value-weight 0 --aux-weight .05 --lr 1e-5 --device cuda
+```
+
+`nextgen.balance` 使用同一牌组划分比较无加权、切人和调和加权、以及加入少量价值损失的三组模型。动作统计按验证集和实战结果共同判断，不能只看总体交叉熵。
+
+经 `nextgen.mcp_archive` 整理的 MCP 对局可通过 `--mcp-archive` 显式加入离线价值学习。它们不会被当作动作模仿教师：
+
+```powershell
+python -m nextgen.offline runs/gpu500/best.pt runs/training-material/all-llm-dedup-20261221 `
+  ../GITCG-Bench-20261129/archives runs/awr03 `
+  --mcp-archive runs/training-material/mcp-28-20261221
+```

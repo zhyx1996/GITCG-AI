@@ -26,7 +26,32 @@ def eligible(agent, method):
         agent == "llm" and method == "teacher")
 
 
-def examples(root, archive, hf, count, stats, extra=()):
+def mcp_examples(archive):
+    manifest = json.loads((archive/"manifest.json").read_bytes())
+    if (manifest.get("schema") != "piovium-training-archive-v1" or
+            manifest.get("source") != "mcp" or
+            manifest.get("role") != "value/opponent-pool"):
+        raise ValueError("not an MCP value archive")
+    expected = {game["game"]: game for game in manifest["games"]}
+    grouped = defaultdict(list)
+    for line in (archive/"candidates.jsonl").read_bytes().splitlines():
+        row = json.loads(line)
+        meta = row.pop("provenance")
+        if meta.get("agent") != "mcp-agent" or meta.get("source") != "mcp":
+            raise ValueError("invalid MCP provenance")
+        if row.get("imitation_weight") != 0:
+            raise ValueError("MCP imitation weight must be zero")
+        grouped[meta["game"]].append((row, None))
+    if set(grouped) != set(expected):
+        raise ValueError("MCP archive game mismatch")
+    for name, game in expected.items():
+        records = grouped[name]
+        if len(records) != game["rows"]:
+            raise ValueError("MCP archive row count mismatch")
+        yield split(game["decks"]), "mcp", records
+
+
+def examples(root, archive, hf, count, stats, extra=(), mcp_archives=()):
     manifest = json.loads((archive/"manifest.json").read_bytes())["games"]
     sources = {game["source"] for game in manifest}
     grouped = defaultdict(list)
@@ -77,6 +102,8 @@ def examples(root, archive, hf, count, stats, extra=()):
                 continue
             seen.add(digest)
             yield split(game["decks"]), "local", records
+    for folder in mcp_archives:
+        yield from mcp_examples(folder)
     for index, game in enumerate(load(hf, count)):
         yield "validation" if index % 8 == 0 else "train", "hf", [(row, None) for row in game]
 
@@ -231,6 +258,8 @@ def main():
     parser.add_argument("--root", type=Path, default=Path("runs"))
     parser.add_argument("--games", type=int, default=1024)
     parser.add_argument("--extra-local", nargs="+", default=[])
+    parser.add_argument("--mcp-archive", action="append", type=Path, default=[],
+                        help="validated MCP value/opponent-pool archive")
     parser.add_argument("--paired", action="store_true")
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=False)
@@ -240,7 +269,8 @@ def main():
     model.restore(args.checkpoint)
     model.cuda().eval().requires_grad_(False)
     stats = Counter()
-    games = examples(args.root, args.archive, args.hf, args.games, stats, args.extra_local)
+    games = examples(args.root, args.archive, args.hf, args.games, stats, args.extra_local,
+                     args.mcp_archive)
     data, missing, cards = encode(model, games, stats, args.paired)
     print(stats, flush=True)
     value = fit_value(model, data)

@@ -80,6 +80,21 @@ class Policy(nn.Module):
         x = self.card_norm(self.text(features[..., :TEXT]))
         return x + self.structure(scale(features[..., TEXT:]))
 
+    def encode(self, tokens, keep):
+        if self.critic is None:
+            x = self.encoder(tokens, src_key_padding_mask=~keep)
+            return x, x[:, 0]
+        for layer in self.encoder.layers[:-2]:
+            tokens = layer(tokens, src_key_padding_mask=~keep)
+        critic_tokens = tokens
+        for layer in self.critic:
+            critic_tokens = layer(critic_tokens, src_key_padding_mask=~keep)
+        value_input = self.critic_norm(critic_tokens[:, 0])
+        x = tokens
+        for layer in self.encoder.layers[-2:]:
+            x = layer(x, src_key_padding_mask=~keep)
+        return self.encoder.norm(x), value_input
+
     def forward(self, enc, enc_num, enc_keep, act, act_num, act_keep, entity_card,
                 move_card, targets, hist_verb, hist_cards, hist_num, res_owner, res_num, opp_kind, opp_card):
         kind, side, elem, _, phase = enc.unbind(-1)
@@ -93,20 +108,7 @@ class Policy(nn.Module):
                     + self.age(torch.arange(opp_kind.size(1), device=enc.device)))
         keep = torch.cat((enc_keep, hist_verb.ne(0), res_owner.ne(0), opp_kind.ne(0)), 1)
         tokens = torch.cat((board, history, resources, opponent), 1)
-        if self.critic is None:
-            x = self.encoder(tokens, src_key_padding_mask=~keep)
-            value_input = x[:, 0]
-        else:
-            for layer in self.encoder.layers[:-2]:
-                tokens = layer(tokens, src_key_padding_mask=~keep)
-            critic_tokens = tokens
-            for layer in self.critic:
-                critic_tokens = layer(critic_tokens, src_key_padding_mask=~keep)
-            value_input = self.critic_norm(critic_tokens[:, 0])
-            x = tokens
-            for layer in self.encoder.layers[-2:]:
-                x = layer(x, src_key_padding_mask=~keep)
-            x = self.encoder.norm(x)
+        x, value_input = self.encode(tokens, keep)
         g = x[:, 0]
         value_logits = self.value(value_input).squeeze(-1)
         if act.size(1) == 0:

@@ -1,5 +1,6 @@
 """Stateless JSON-lines inference for a future UI adapter. No game or network access."""
 import json
+import os
 import sys
 import torch
 from nextgen.catalog import Catalog
@@ -20,7 +21,11 @@ class Inference:
         if self.trained:
             self.policy.restore(checkpoint)
         self.catalog=Catalog()
-        self.rng=torch.Generator().manual_seed(seed)
+        requested = os.environ.get("GI_TCG_INFERENCE_DEVICE", "cpu")
+        self.device = torch.device(requested if requested == "cuda" and
+                                   torch.cuda.is_available() else "cpu")
+        self.policy.to(self.device)
+        self.rng=torch.Generator(device=self.device).manual_seed(seed)
 
     @torch.inference_mode()
     def decide(self,request):
@@ -32,7 +37,7 @@ class Inference:
             if e['side']=='opponent' and (e['kind']=='hand_card' or
                     any(k.startswith('dice_') and k!='dice_count' for k in e['features'])):
                 raise ValueError('opponent private information')
-        x=batch([row],self.catalog)
+        x={key: value.to(self.device) for key, value in batch([row],self.catalog).items()}
         logits=self.policy(**x)[0]
         idx,probs=choose(logits,x['act_keep'],top_p=self.top_p,generator=self.rng)
         self.last_logp=probs[0,idx.item()].log().item()

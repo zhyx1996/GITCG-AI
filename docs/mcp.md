@@ -39,6 +39,14 @@ python -m unittest arena.test_mcp
 
 终局会在 `runs/mcp/<game_id>/` 保存 `agent.jsonl`、标准化 `training.jsonl` 和 `report.json`。调用 `recording(game_id)` 获取相对路径。`training.jsonl` 只含行动座位可见状态，可作为训练素材候选，仍需按胜率、合法性和来源筛选。视频制作可用 `agent.jsonl` 的字幕字段配合 studio 观战回放。
 
+把已完成的 MCP 对局整理为统一素材时，将各对局目录传给导入器：
+
+```powershell
+python -m nextgen.mcp_archive runs/mcp/<game-id> --out runs/training-material/<archive-name>
+```
+
+导入器核对步数、候选动作、原因和多候选选择，并拒绝把对手隐藏手牌或骰色写入候选。MCP 来源默认标为 `value/opponent-pool`，`imitation_weight` 为 0；只有另行确认模型和策略质量后，才应建立独立的行为克隆集合。现有离线训练入口按无序牌组对划分，同牌组镜像对局可能整体进入验证分区，导入报告会保留该划分行为。
+
 ### DeepSeek Harness 提示词
 
 ```text

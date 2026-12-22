@@ -11,6 +11,17 @@ from .match import match
 from .spectator import spectator_timeline
 
 class ArenaTest(unittest.TestCase):
+    def test_no_shuffle_evaluation_is_reproducible(self):
+        runs = []
+        with tempfile.TemporaryDirectory() as tmp:
+            for number in range(2):
+                with self.subTest(run=number):
+                    result, rows = match(["rule", "rule"], [DECKS["bench"]] * 2,
+                                         1024, Path(tmp) / str(number), headless=True,
+                                         no_shuffle=True)
+                    runs.append((result, rows))
+        self.assertEqual(runs[0], runs[1])
+
     def test_headless(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)/"game"

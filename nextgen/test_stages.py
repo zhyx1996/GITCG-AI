@@ -6,6 +6,7 @@ from .bench_value import public_rows
 from .catalog import Catalog
 from .features import batch
 from .policy import Policy
+from .stages import action_family
 
 
 def log_fixture():
@@ -20,6 +21,11 @@ def log_fixture():
 
 
 class ValueTest(unittest.TestCase):
+    def test_action_family(self):
+        row = {"chosen": 0, "legal_actions": [{"verb": "switch"}]}
+        self.assertEqual(action_family(row), "switch")
+        self.assertEqual(action_family({"chosen": 2, "legal_actions": row["legal_actions"]}), "invalid")
+
     def test_no_privates_or_future(self):
         game = log_fixture()
         changed = deepcopy(game)
