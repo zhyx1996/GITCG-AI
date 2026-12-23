@@ -69,6 +69,34 @@ class PreviewHead(nn.Module):
                            self.character(gather(tokens, slots))[:, None])
 
 
+class PreviewFeedback(nn.Module):
+    """Condition score adjustments on predicted effects at each character."""
+    def __init__(self, width, head):
+        super().__init__()
+        self.head = head
+        self.character = nn.Linear(width, 32)
+        self.action = nn.Linear(width, 32)
+        self.effects = nn.Linear(len(FIELDS), 32, bias=False)
+        self.score = nn.Linear(32, 1, bias=False)
+        nn.init.zeros_(self.score.weight)
+
+    def forward(self, actions, tokens, kind, side):
+        from legacy.model import KINDS, SIDES
+        character = kind.eq(KINDS.index("character") + 1)
+        positions = torch.arange(kind.size(1), device=kind.device).expand_as(kind)
+        slots = torch.cat([
+            positions.masked_fill(~(character & side.eq(SIDES.index(team)+1)), kind.size(1))
+            .topk(3, largest=False).values for team in ("self", "opponent")
+        ], dim=1)
+        with torch.no_grad():
+            prediction = self.head(actions, tokens, slots.clamp_max(kind.size(1)-1))
+            features = torch.cat((prediction[..., :3], prediction[..., 3:].sigmoid()), -1)
+        context = self.character(gather(tokens, slots.clamp_max(kind.size(1)-1)))[:, None]
+        gate = torch.sigmoid(context + self.action(actions)[:, :, None])
+        delta = self.score((gate * self.effects(features)).sum(2)).squeeze(-1)
+        return delta.masked_fill(slots.ge(kind.size(1)).any(1, keepdim=True), 0.)
+
+
 def supervised(policy, head, inputs, rows):
     """Return unchanged policy outputs, auxiliary loss and number of labeled moves."""
     outputs, actions, tokens = policy(**inputs, return_tokens=True)

@@ -117,7 +117,7 @@ def rollout(job):
 def values_for(model, rows, catalog, device):
     result = []
     for start in range(0, len(rows), 128):
-        features = batch(rows[start:start + 128], catalog)
+        features = getattr(model, "batch_inputs", batch)(rows[start:start + 128], catalog)
         group = rows[start:start + 128]
         scores, values, _ = model(**{k: v.to(device) for k, v in features.items()})
         chosen = torch.tensor([r["chosen"] for r in group], device=device)
@@ -156,7 +156,8 @@ def update(model, optimizer, rows, advantages, catalog, device, epochs, bc=None)
         for start in range(0, len(order), 128):
             indices = order[start:start + 128]
             group = [rows[index] for index in indices]
-            features = {key: value.to(device) for key, value in batch(group, catalog).items()}
+            encode = getattr(model, "batch_inputs", batch)
+            features = {key: value.to(device) for key, value in encode(group, catalog).items()}
             scores, values, _ = model(**features)
             chosen = torch.tensor([row["chosen"] for row in group], device=device)
             old = torch.tensor([row["old_logp"] for row in group], device=device)
@@ -375,7 +376,13 @@ def run(args):
     config["pool_hash"] = sha256(args.pool.read_bytes()).hexdigest()
     current_path = args.out / "current.pt"
     initial_path = args.out / "initial.pt"
-    model = Policy().to(device).eval()
+    initial = torch.load(args.initialize, map_location="cpu", weights_only=True)
+    if "ledger_flags.weight" in initial:
+        from .ledger_policy import LedgerPolicy
+        require(not args.split_value, "V2 uses its own value head")
+        model = LedgerPolicy().to(device).eval()
+    else:
+        model = Policy().to(device).eval()
     if resume.exists():
         if args.split_value and model.critic is None:
             model.split_value()
@@ -392,14 +399,20 @@ def run(args):
             and dict(previous, total_games=str(args.total_games)) == config
         ), "resume configuration changed")
         state = saved["state"]
-        model.load_state_dict(saved["model"])
+        if isinstance(model, Policy):
+            model.restore_state(saved["model"])
+        else:
+            model.load_state_dict(saved["model"])
         optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr)
         optimizer.load_state_dict(saved["optimizer"])
         torch.set_rng_state(saved["rng"])
         del saved
     else:
         require(not any(args.out.iterdir()), "new PPO run requires an empty directory")
-        model.restore(args.initialize)
+        if isinstance(model, Policy):
+            model.restore_state(initial)
+        else:
+            model.load_state_dict(initial)
         if args.split_value and model.critic is None:
             model.split_value()
         optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr)

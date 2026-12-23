@@ -37,8 +37,17 @@ def public_state(pb):
     return state
 
 class Player(Seat):
+    def __init__(self, seat, errors, run, game_id, enabled, pending):
+        super().__init__(seat, errors, run, game_id, enabled, pending)
+        from nextgen.ledger import CardLedger
+        self.ledger = CardLedger(run.starting_cards[seat])
+
     def on_notify(self, notification):
         super().on_notify(notification)
+        try:
+            self.ledger.notify(notification, self.seat)
+        except Exception as exc:
+            self.errors.append(("card ledger", type(exc).__name__))
         if self.run.recorder is None:return
         try:
             self.run.recorder.capture(self.seat, notification)
@@ -46,6 +55,9 @@ class Player(Seat):
             self.errors.append(('spectator', type(exc).__name__))
 
     def add_visible_fields(self,row,own):
+        flags = {name: bool(self.latest.player[index].legend_used)
+                 for name, index in (("self", self.seat), ("opponent", 1-self.seat))}
+        row["card_ledger"] = self.ledger.snapshot(flags)
         row['own_modifiers']=[[dict(id=x['definition_id'],count=x.get('variable_value',1))
             for x in h.get('attachment',[])] for h in own.get('hand_card',[])]
 
@@ -55,6 +67,7 @@ class Player(Seat):
                 self.run.recorder.mark()
                 self.run.snapshots.append(public_state(self.run.viewer.latest))
             reply = self.act(req)
+            self.ledger.after_choice(self.pending[-1], self.pending[-1]["chosen"])
             if getattr(self.run, "preview_labels", False):
                 from nextgen.preview import extract
                 row = self.pending[-1]
@@ -189,6 +202,7 @@ def match(names,decks,seed,out,api=None,checkpoint=None,*,headless=False,selfpla
         args.exclude=[]
         run=Match(args,out,client)
         run.preview_labels = preview_labels
+        run.starting_cards = [tuple(sorted(deck["cards"])) for deck in decks]
         if client and args.reference_budget:
             from teacher.flash import Meter
             run.send=Meter(client,limit=args.reference_budget*10_000_000)

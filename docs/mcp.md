@@ -7,7 +7,7 @@ python -m pip install -r requirements-mcp.txt
 python -m unittest arena.test_mcp
 ```
 
-在支持 stdio 的客户端中设置工作目录为本仓库，命令使用项目虚拟环境的 Python，参数为 `-m arena.mcp_server`。需要 Transformer 对手时追加 `--checkpoint runs/awr01/best.pt`。每个客户端独享一个进程和一个座位。服务不监听网络端口，不需要模型密钥。客户端自行管理模型、会话和推理预算。
+在支持 stdio 的客户端中设置工作目录为本仓库，命令使用项目虚拟环境的 Python，参数为 `-m arena.mcp_server`。默认 Transformer 对手使用 `runs/v2-online-01/best.pt`；可用 `--checkpoint` 指向其他本地权重。每个客户端独享一个进程和一个座位。服务不监听网络端口，不需要模型密钥。客户端自行管理模型、会话和推理预算。
 
 以下为客户端配置示例，需替换两个路径占位符。
 

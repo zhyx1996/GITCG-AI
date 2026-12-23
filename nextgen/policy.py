@@ -63,6 +63,21 @@ class Policy(nn.Module):
         self.value = nn.Sequential(nn.Linear(d, d), nn.GELU(), nn.Linear(d, 1))
         self.public_count = nn.Linear(d, 11)
         self.critic = None
+        self.feedback = None
+        self.decoder = nn.ModuleList()
+
+    def enable_v2(self, head):
+        from .decoder import ActionDecoderBlock
+        if self.decoder:
+            raise ValueError("V2 already enabled")
+        self.enable_feedback(head)
+        self.decoder.extend(ActionDecoderBlock(self.cfg.width, self.cfg.heads) for _ in range(2))
+        self.decoder.to(self.kind.weight).train(self.training).requires_grad_(self.kind.weight.requires_grad)
+
+    def enable_feedback(self, head):
+        from .preview import PreviewFeedback
+        self.feedback = PreviewFeedback(self.cfg.width, deepcopy(head)).to(self.kind.weight)
+        self.feedback.train(self.training).requires_grad_(self.kind.weight.requires_grad)
 
     def split_value(self):
         if self.critic is not None or len(self.encoder.layers) < 3:
@@ -72,8 +87,22 @@ class Policy(nn.Module):
 
     def restore(self, checkpoint):
         state = torch.load(checkpoint, map_location="cpu", weights_only=True)
+        self.restore_state(state)
+
+    def restore_state(self, state):
+        from .preview import PreviewHead
         if "critic_norm.weight" in state and self.critic is None:
             self.split_value()
+        if "decoder.0.project.weight" in state:
+            if not self.decoder:
+                self.enable_v2(PreviewHead(self.cfg.width))
+        else:
+            self.decoder = nn.ModuleList()
+        if "feedback.score.weight" in state:
+            if self.feedback is None:
+                self.enable_feedback(PreviewHead(self.cfg.width))
+        else:
+            self.feedback = None
         self.load_state_dict(state)
 
     def cards(self, features):
@@ -97,7 +126,7 @@ class Policy(nn.Module):
 
     def forward(self, enc, enc_num, enc_keep, act, act_num, act_keep, entity_card,
                 move_card, targets, hist_verb, hist_cards, hist_num, res_owner, res_num, opp_kind, opp_card,
-                act_resource=None, *, return_tokens=False):
+                act_resource=None, *, return_tokens=False, use_feedback=True):
         kind, side, elem, _, phase = enc.unbind(-1)
         board = (self.kind(kind) + self.side(side) + self.element(elem) + self.phase(phase)
                  + self.entity_num(scale(enc_num)) + self.cards(entity_card))
@@ -128,7 +157,11 @@ class Policy(nn.Module):
             query = torch.where(target[..., None].ne(0), update, query)
         context = self.cross(self.query_norm(query), x, x, key_padding_mask=~keep, need_weights=False)[0]
         actions = self.compare(query + context, src_key_padding_mask=~act_keep)
+        for layer in self.decoder:
+            actions = layer(actions, x, keep)
         logits = self.policy(actions).squeeze(-1).masked_fill(~act_keep, -torch.inf)
+        if self.feedback is not None and use_feedback:
+            logits = logits + self.feedback(actions, x, kind, side)
         outputs = logits, value_logits, self.public_count(g)
         if return_tokens:
             return outputs, actions, x

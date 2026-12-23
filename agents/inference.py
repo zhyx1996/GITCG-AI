@@ -19,7 +19,14 @@ class Inference:
             self.policy=Policy().eval().requires_grad_(False)
         self.trained = checkpoint is not None
         if self.trained:
-            self.policy.restore(checkpoint)
+            state = torch.load(checkpoint, map_location="cpu", weights_only=True)
+            if "ledger_flags.weight" in state:
+                from nextgen.ledger_policy import LedgerPolicy
+                with torch.random.fork_rng():
+                    self.policy = LedgerPolicy().eval().requires_grad_(False)
+                self.policy.load_state_dict(state)
+            else:
+                self.policy.restore_state(state)
         self.catalog=Catalog()
         requested = os.environ.get("GI_TCG_INFERENCE_DEVICE", "cpu")
         self.device = torch.device(requested if requested == "cuda" and
@@ -37,7 +44,8 @@ class Inference:
             if e['side']=='opponent' and (e['kind']=='hand_card' or
                     any(k.startswith('dice_') and k!='dice_count' for k in e['features'])):
                 raise ValueError('opponent private information')
-        x={key: value.to(self.device) for key, value in batch([row],self.catalog).items()}
+        encode = getattr(self.policy, "batch_inputs", batch)
+        x={key: value.to(self.device) for key, value in encode([row],self.catalog).items()}
         logits=self.policy(**x)[0]
         idx,probs=choose(logits,x['act_keep'],top_p=self.top_p,generator=self.rng)
         self.last_logp=probs[0,idx.item()].log().item()

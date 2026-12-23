@@ -35,7 +35,8 @@ class MCPBatches:
         if not self.pending:
             return next(model.parameters()).new_zeros(())
         rows, self.pending = self.pending, []
-        x = {k:v.cuda() for k,v in batch(rows,self.catalog).items()}
+        encode = getattr(model, "batch_inputs", batch)
+        x = {k:v.cuda() for k,v in encode(rows,self.catalog).items()}
         logits, values, _ = model(**x)
         y = torch.tensor([r['outcome'] for r in rows],device='cuda',dtype=torch.float)
         loss = .1 * F.binary_cross_entropy_with_logits(values,y)

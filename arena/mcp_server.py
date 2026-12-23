@@ -117,7 +117,7 @@ class GameSeat:
 
 
 def create_server(checkpoint=None, output=Path("runs/mcp")):
-    default = Path("runs/ppo-split-v1/F2/last.pt")
+    default = Path("runs/v2-online-01/best.pt")
     if checkpoint is None and default.is_file():
         checkpoint = default
     server = FastMCP("Piovium", log_level="WARNING",

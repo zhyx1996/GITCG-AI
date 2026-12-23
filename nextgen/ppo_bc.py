@@ -1,6 +1,7 @@
 """Sample only expert decisions from the training split for the PPO auxiliary loss."""
 import json
 import random
+import zlib
 import torch
 from torch.nn import functional as F
 from .scale_cache import CACHE, DATA
@@ -9,6 +10,7 @@ from bridge import require
 
 class ExpertBatches:
     def __init__(self, catalog, weight):
+        self.catalog = catalog
         self.cards = catalog.features.cuda()
         self.weight = weight
         games = json.loads((DATA/"games.json").read_text())["games"]
@@ -20,6 +22,17 @@ class ExpertBatches:
         self.queue = []
 
     def __call__(self, model):
+        if hasattr(model, "batch_inputs"):
+            if not self.queue:
+                while len(self.queue) < 32:
+                    path = DATA/f"{self.rng.randrange(4000)}.z"
+                    rows = json.loads(zlib.decompress(path.read_bytes()))
+                    self.queue.extend(row for row in rows if row["teacher_agent"] == "expert")
+                self.rng.shuffle(self.queue)
+            group, self.queue = self.queue[:32], self.queue[32:]
+            inputs = model.batch_inputs(group, self.catalog)
+            targets = torch.tensor([row["chosen"] for row in group], device="cuda")
+            return F.cross_entropy(model(**{key:value.cuda() for key,value in inputs.items()})[0], targets)
         if not self.queue:
             path = CACHE/f"{self.rng.randrange(200)}.pt"
             self.queue = torch.load(path, map_location="cpu",weights_only=True)
