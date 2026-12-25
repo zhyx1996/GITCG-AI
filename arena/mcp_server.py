@@ -20,6 +20,8 @@ from teacher.rules import RULES, TERMS
 from teacher.view import RULES_HINT, compact, load_cards, messages
 from .match import match
 
+DEFAULT_CHECKPOINT = Path("runs/v2-online-02/last.pt")
+
 
 class GameSeat:
     def __init__(self, seat, opponent, decks, seed, checkpoint, output, concise):
@@ -117,9 +119,8 @@ class GameSeat:
 
 
 def create_server(checkpoint=None, output=Path("runs/mcp")):
-    default = Path("runs/v2-online-01/best.pt")
-    if checkpoint is None and default.is_file():
-        checkpoint = default
+    if checkpoint is None and DEFAULT_CHECKPOINT.is_file():
+        checkpoint = DEFAULT_CHECKPOINT
     server = FastMCP("Piovium", log_level="WARNING",
                      instructions="先查 rules 和 decks。只控制自己的座位，逐步调用 play，直到 finished。")
     cards = load_cards()

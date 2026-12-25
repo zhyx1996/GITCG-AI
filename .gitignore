@@ -8,12 +8,20 @@ runs/
 baseline/generated/
 *.zip
 .assets/
+capture-sidecar/target/
+capture-sidecar/runs/
 
 .env*
 *.log
 *.sqlite*
 *.db*
 *.pem
+capture-sidecar/**/keys/*
+!capture-sidecar/keys/gi.json
+!capture-sidecar/vendor/auto-artifactarium/keys/private_key_4.pem
+!capture-sidecar/vendor/auto-artifactarium/keys/private_key_5.pem
+*.pcap
+*.pcapng
 *.key
 *.tar.gz
 *.safetensors

@@ -7,7 +7,7 @@ python -m pip install -r requirements-mcp.txt
 python -m unittest arena.test_mcp
 ```
 
-在支持 stdio 的客户端中设置工作目录为本仓库，命令使用项目虚拟环境的 Python，参数为 `-m arena.mcp_server`。默认 Transformer 对手使用 `runs/v2-online-01/best.pt`；可用 `--checkpoint` 指向其他本地权重。每个客户端独享一个进程和一个座位。服务不监听网络端口，不需要模型密钥。客户端自行管理模型、会话和推理预算。
+在支持 stdio 的客户端中设置工作目录为本仓库，命令使用项目虚拟环境的 Python，参数为 `-m arena.mcp_server`。默认 Transformer 对手使用 `runs/v2-online-02/last.pt`；可用 `--checkpoint` 指向其他本地权重。每个客户端独享一个进程和一个座位。服务不监听网络端口，不需要模型密钥。客户端自行管理模型、会话和推理预算。
 
 以下为客户端配置示例，需替换两个路径占位符。
 
@@ -49,7 +49,7 @@ python -m nextgen.mcp_archive runs/mcp/<game-id> --out runs/training-material/<a
 
 ### DeepSeek Harness 提示词
 
-[完整版 · DSH 挑战 Transformer（视频与训练采集）](mcp-dsh.md) 包含三层计划、每次只提交一个动作、跨回合复核和终局归档要求。复赛时可在复制前更换种子。
+[完整版 · DSH 挑战 Transformer（视频与训练采集）](mcp-dsh.md) 包含三层计划、每次只提交一个动作、跨回合复核和终局归档要求。每局按 Unix 时间戳生成并记录新的 seed。
 
 ```text
 你是《七圣召唤》的牌手。使用 Piovium MCP 工具完成一整局对战。

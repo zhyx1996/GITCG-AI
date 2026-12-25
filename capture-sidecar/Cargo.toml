@@ -1,0 +1,30 @@
+[package]
+name = "gcg-capture-service"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "gcg-capture-service"
+path = "src/main.rs"
+
+[build-dependencies]
+protobuf-codegen = "3.7.1"
+
+[dependencies]
+anyhow = "1.0"
+auto-artifactarium = { path = "vendor/auto-artifactarium" }
+base64 = "0.22"
+futures = "0.3"
+pktmon = { version = "0.6", features = ["tokio"] }
+protobuf = "3.7.1"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "signal"] }
+
+[profile.release]
+lto = "off"
+incremental = true
+strip = true

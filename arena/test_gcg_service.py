@@ -1,0 +1,117 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from arena.gcg_service import Board, serve
+from arena.test_protocol_input import duel
+
+
+class ServiceTest(unittest.TestCase):
+    def test_sequence(self):
+        b = Board()
+        start = duel(1)
+        start['duel']['server_seq'] = 1
+        b.feed(start)
+        msg = dict(server_seq=3, msg_pack_list=[dict(messages=[
+            dict(type='pass', controller_id=2),
+            dict(type='game_over', winner=1)])])
+        out = b.feed(msg)
+        self.assertTrue(out['visible']['state']['opp_ended_round'])
+        self.assertEqual(out['skipped_numbers'], 1)
+        self.assertIsNone(b.feed(msg))
+        self.assertFalse(out['decision_ready'])
+        self.assertEqual(out['winner'], 1)
+        self.assertFalse(any(x['kind']=='hand_card' for x in out['visible']['opponent']))
+
+    def test_recover(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'stream'
+            output = path.with_suffix('.json')
+            path.write_bytes(b'invalid\n' + json.dumps(duel(1)).encode())
+            self.assertEqual(serve(path, output, True), dict(states=1, errors=1))
+            self.assertEqual(json.loads(output.read_bytes())['viewer'], 1)
+
+    def test_unknown_hp_and_death(self):
+        from arena.gcg_compare import compare
+        path = 'visible.self.2.features.alive'
+        msg = dict(server_seq=1, msg_pack_list=[dict(messages=[
+            dict(type='char_die', card_guid=12),
+            dict(type='duel_data_change', round=4),
+            dict(type='phase_change', before=5, after=6),
+            dict(type='phase_change', before=6, after=4)])])
+        results = compare([duel(1), msg], {'1': {path: 0}, '2': {
+            path: 0, 'visible.state.round': 4, 'visible.state.opp_ended_round': True}})
+        self.assertEqual([r['result'] for r in results], ['missing','match','match','mismatch'])
+
+    def test_token_change_uses_wire_before_and_after(self):
+        b = Board()
+        start = duel(1)
+        start['duel']['server_seq'] = 1
+        b.feed(start)
+        b.cards[11]['token_list'] = [{'key': 1, 'value': 9}]
+        out = b.feed(dict(server_seq=2, msg_pack_list=[dict(messages=[
+            dict(type='token_change', card_guid=11, token_type=1,
+                 before_raw=9, after_raw=7),
+        ])]))
+        self.assertEqual(next(x['value'] for x in b.cards[11]['token_list'] if x['key'] == 1), 7)
+        self.assertNotIn('partial_token_change', out['warnings'])
+
+    def test_field_update_populates_semantic_zone_aliases(self):
+        b = Board()
+        start = duel(1)
+        start['duel']['server_seq'] = 1
+        b.feed(start)
+        out = b.feed(dict(server_seq=2, msg_pack_list=[dict(messages=[
+            dict(type='field_update', controller_id=1,
+                 DPDKMLHALOI={'card_list': [12]},
+                 BENLPCKCKLL={'card_list': [11]}),
+        ])]))
+        self.assertEqual(b.fields[1]['character_zone']['card_list'], [12])
+        self.assertEqual(b.fields[1]['hand_zone']['card_list'], [11])
+        self.assertEqual(out['visible']['state']['round'], 3)
+
+    def test_phase_change_clears_stale_controller_when_both_seats_allowed(self):
+        b = Board()
+        start = duel(1)
+        start['duel']['server_seq'] = 1
+        b.feed(start)
+        out = b.feed(dict(server_seq=2, msg_pack_list=[dict(messages=[
+            dict(type='phase_change', before=5, after=4,
+                 allow_controller_list=[{'key': 1, 'value': 1}, {'key': 2, 'value': 1}]),
+        ])]))
+        self.assertNotIn('own_turn', out['visible']['state'])
+
+    def test_stop_timeout_never_kills(self):
+        from unittest.mock import patch
+        from arena import gcg_capture_service as control
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / 'latest.json'
+            control._write_service_record(output, {'pid': 999})
+            with patch.object(control, 'pid_running', return_value=True), patch.object(
+                    control.subprocess, 'run') as run, patch.object(control.os, 'kill') as kill:
+                with self.assertRaises(TimeoutError):
+                    control.stop(output, timeout=0)
+                run.assert_not_called()
+                kill.assert_not_called()
+
+    def test_live_skips_old_game(self):
+        from unittest.mock import patch
+        from threading import Event
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / 'input'
+            target = Path(directory) / 'output.json'
+            source.write_bytes(json.dumps(duel(1)).encode() + b'\n')
+            stop = Event()
+            def append(_):
+                state = json.loads(target.read_bytes())
+                if source.stat().st_size == size:
+                    self.assertEqual(state['status'], 'waiting')
+                    with source.open('ab') as stream:
+                        stream.write(json.dumps(duel(2)).encode() + b'\n')
+                else:
+                    self.assertEqual(state['viewer'], 2)
+                    stop.set()
+            size = source.stat().st_size
+            with patch('arena.gcg_service.time.sleep', append):
+                serve(source, target, stop=stop)

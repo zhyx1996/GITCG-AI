@@ -1,0 +1,138 @@
+syntax = "proto3";
+
+enum GCGActionType { ACTION_NONE = 0; }
+enum GCGDiceSideType { DICE_INVALID = 0; DICE_CRYO = 1; DICE_HYDRO = 2; DICE_PYRO = 3; DICE_ELECTRO = 4; DICE_GEO = 5; DICE_DENDRO = 6; DICE_ANEMO = 7; DICE_OMNI = 8; }
+enum GCGReason { REASON_NONE = 0; }
+enum GCGPhaseType { PHASE_INVALID = 0; PHASE_START = 1; PHASE_DRAW = 2; PHASE_ON_STAGE = 3; PHASE_DICE = 4; PHASE_MAIN = 5; PHASE_END = 6; PHASE_DIE = 7; PHASE_FIN = 8; PHASE_PRE_MAIN = 9; PHASE_REROLL = 10; PHASE_REDRAW = 11; PHASE_DISCOVER = 12; }
+enum GCGEndReason { END_NONE = 0; END_DIE = 1; }
+
+message Uint32Pair { uint32 key = 1; uint32 value = 2; }
+message GCGZone { repeated uint32 card_list = 6; }
+message GCGToken { uint32 value = 2; uint32 key = 1; }
+message GCGCard {
+  repeated uint32 skill_id_list = 15;
+  repeated uint32 tag_list = 1;
+  repeated GCGToken token_list = 10;
+  uint32 controller_id = 6;
+  uint32 guid = 11;
+  uint32 face_type = 8;
+  bool is_show = 14;
+  uint32 id = 13;
+}
+message GCGDamageDetail { uint32 skill_id = 3; uint32 card_guid = 12; }
+message GCGMsgTokenChange { uint32 NJHMFHEFILJ = 12; GCGReason reason = 2; uint32 GKMHBDGJLOA = 1; uint32 token_type = 4; uint32 card_guid = 7; }
+message Discover { repeated uint32 guid_list = 9; bool is_can_refresh = 13; bool is_continue = 3; uint32 extra_info = 12; uint32 IMIMAKDGPAJ = 10; uint32 DJHBHDJJOCH = 15; }
+message GCGPhaseDetail { oneof detail { Discover discover = 1; } }
+message GCGMsgPhaseChange { repeated Uint32Pair allow_controller_list = 6; GCGPhaseDetail detail = 13; GCGPhaseType before_phase = 11; GCGPhaseType after_phase = 8; }
+message GCGMsgAddCards { repeated uint32 card_guid_list = 11; uint32 controller_id = 4; uint32 zone = 8; GCGReason reason = 14; uint32 pos = 12; }
+message GCGMsgRemoveCards { repeated uint32 card_guid_list = 7; GCGReason reason = 11; uint32 zone = 14; uint32 controller_id = 10; }
+message GCGMsgSelectOnStage { GCGReason reason = 9; uint32 controller_id = 5; uint32 card_guid = 12; }
+message GCGMsgDiceRoll { repeated GCGDiceSideType dice_side_list = 12; uint32 controller_id = 7; uint32 dice_num = 5; }
+message GCGMsgDiceReroll { repeated GCGDiceSideType dice_side_list = 8; repeated uint32 select_dice_index_list = 1; uint32 controller_id = 11; }
+message GCGMsgPass { uint32 controller_id = 13; }
+message GCGMsgCharDie { uint32 card_guid = 5; uint32 controller_id = 2; }
+message GCGMsgSkillResult { repeated GCGDamageDetail detail_list = 10; uint32 skill_id = 6; uint32 before_hp = 8; uint32 damage = 4; uint32 AFCDNCAJJKH = 7; uint32 DLEOEBFBEDC = 11; uint32 CBAFODNNGKH = 14; uint32 IPAGJBNKMNF = 15; uint32 NILHNGHDMFL = 5; uint32 CPNHLODLIFL = 12; uint32 IPLMBFFEOBM = 3; }
+message GCGMsgNoDamageSkillResult { repeated GCGDamageDetail detail_list = 5; uint32 CBAFODNNGKH = 9; uint32 AFCDNCAJJKH = 15; uint32 CPNHLODLIFL = 13; uint32 skill_id = 1; uint32 IPLMBFFEOBM = 11; uint32 DLEOEBFBEDC = 3; }
+message GCGMsgCostDice { repeated uint32 select_dice_index_list = 9; GCGReason reason = 3; uint32 controller_id = 2; }
+message GCGMsgAddDice {
+  map<uint32,GCGDiceSideType> before_dice_map = 1;
+  map<uint32,GCGDiceSideType> dice_map = 7;
+  uint32 controller_id = 3;
+  GCGReason reason = 13;
+  int32 change_count = 11;
+}
+message GCGMsgMoveCard { repeated uint32 card_guid_list = 2; repeated uint32 fail_guid_list = 9; uint32 controller_id = 12; uint32 from_zone = 15; uint32 to_zone = 6; GCGReason reason = 3; }
+message GCGMsgUseSkill { uint32 skill_id = 15; uint32 card_guid = 1; }
+message GCGMsgNewCard { GCGCard card = 12; }
+message GCGMsgUpdateController { repeated Uint32Pair allow_controller_list = 14; }
+message GCGMsgModifyAdd {
+  repeated uint32 card_guid_list = 6;
+  GCGReason reason = 9;
+  uint32 controller_id = 3;
+  uint32 owner_card_guid = 15;
+  uint32 pos = 4;
+}
+message GCGMsgModifyRemove {
+  repeated uint32 card_guid_list = 1;
+  uint32 owner_card_guid = 6;
+  GCGReason reason = 8;
+  uint32 controller_id = 7;
+}
+message GCGMsgUseSkillEnd { uint32 skill_id = 1; }
+message GCGMsgDuelDataChange { uint32 round = 1; }
+message GCGMsgClientPerform { uint32 perform_type = 1; }
+message GCGMsgGameOver { uint32 win_controller_id = 3; GCGEndReason end_reason = 11; }
+message GCGMsgOpTimer { uint32 controller_id = 13; }
+message GCGMsgWaitingListChange { uint32 cur_index = 4; uint32 controller_id = 1; }
+message GCGMsgCardUpdate { GCGCard card = 8; }
+message GCGMsgCostRevise {}
+message GCGMsgPhaseContinue {}
+message GCGMsgReactionBegin { uint32 card_guid = 4; uint32 skill_id = 15; }
+message GCGMsgReactionEnd { uint32 skill_id = 3; }
+message GCGMsgUseLegend { uint32 card_guid = 14; bool PNDDMELCMDD = 12; uint32 controller_id = 10; }
+message GCGMsgCardHenshin { GCGCard card = 2; }
+message GCGMsgZoneShuffle { uint32 controller_id = 1; }
+message GCGMsgTransferCardToOpponent { uint32 card_guid = 1; }
+message GCGMsgDiscoverEnd {}
+message GCGMsgBustCards { repeated uint32 card_guid_list = 1; }
+message GCGMsgChangeCharacterIndex { repeated uint32 new_character_index_list = 2; uint32 controller_id = 14; }
+message GCGMsgFieldUpdate { repeated GCGCard card_list = 7; map<uint32,GCGZone> modify_zone_map = 13; GCGZone DPDKMLHALOI = 4; GCGZone BMOKPICFFJK = 12; GCGZone EBCPLLCEDJB = 15; GCGZone EGFAAHDKNND = 11; GCGZone BENLPCKCKLL = 1; uint32 deck_card_num = 8; uint32 controller_id = 10; }
+message GCGMsgElementMasteryChange { uint32 controller_id = 14; uint32 value = 11; }
+message GCGMsgDiscoverRefreshCount { uint32 controller_id = 1; }
+message GCGMsgDiscoverRefresh { repeated uint32 guid_list = 11; uint32 controller_id = 4; }
+message GCGMsgBreakUp { GCGCard card = 10; }
+message GCGMsgReplaceChar { uint32 old_guid = 12; uint32 new_guid = 7; }
+message GCGMsgAddAttachmentCard { uint32 controller_id = 6; uint32 card_id = 11; uint32 zone_type = 5; }
+message GCGMsgGlobalVariableChange {}
+
+message GCGMessage {
+  oneof message {
+    GCGMsgTokenChange token_change = 14;
+    GCGMsgPhaseChange phase_change = 8;
+    GCGMsgAddCards add_cards = 2;
+    GCGMsgRemoveCards remove_cards = 15;
+    GCGMsgSelectOnStage select_on_stage = 11;
+    GCGMsgDiceRoll dice_roll = 10;
+    GCGMsgDiceReroll dice_reroll = 13;
+    GCGMsgPass pass = 7;
+    GCGMsgCharDie char_die = 5;
+    GCGMsgSkillResult skill_result = 6;
+    GCGMsgNoDamageSkillResult no_damage_skill_result = 521;
+    GCGMsgCostDice cost_dice = 9;
+    GCGMsgAddDice add_dice = 12;
+    GCGMsgMoveCard move_card = 1;
+    GCGMsgUseSkill use_skill = 3;
+    GCGMsgNewCard new_card = 1236;
+    GCGMsgUpdateController update_controller = 470;
+    GCGMsgModifyAdd modify_add = 278;
+    GCGMsgModifyRemove modify_remove = 788;
+    GCGMsgUseSkillEnd use_skill_end = 1615;
+    GCGMsgDuelDataChange duel_data_change = 387;
+    GCGMsgClientPerform client_perform = 544;
+    GCGMsgGameOver game_over = 109;
+    GCGMsgOpTimer op_timer = 401;
+    GCGMsgWaitingListChange waiting_list_change = 351;
+    GCGMsgCardUpdate card_update = 1463;
+    GCGMsgCostRevise cost_revise = 1962;
+    GCGMsgPhaseContinue phase_continue = 1944;
+    GCGMsgReactionBegin reaction_begin = 1006;
+    GCGMsgReactionEnd reaction_end = 1172;
+    GCGMsgUseLegend use_legend = 1877;
+    GCGMsgCardHenshin card_henshin = 2046;
+    GCGMsgZoneShuffle zone_shuffle = 1436;
+    GCGMsgTransferCardToOpponent transfer_card_to_opponent = 1425;
+    GCGMsgDiscoverEnd discover_end = 1826;
+    GCGMsgBustCards bust_cards = 487;
+    GCGMsgChangeCharacterIndex change_character_index = 1138;
+    GCGMsgFieldUpdate field_update = 1961;
+    GCGMsgElementMasteryChange element_mastery_change = 636;
+    GCGMsgDiscoverRefreshCount discover_refresh_count = 908;
+    GCGMsgDiscoverRefresh discover_refresh = 551;
+    GCGMsgBreakUp break_up = 790;
+    GCGMsgReplaceChar replace_char = 135;
+    GCGMsgAddAttachmentCard add_attachment_card = 216;
+    GCGMsgGlobalVariableChange global_variable_change = 587;
+  }
+}
+message GCGMessagePack { repeated GCGMessage msg_list = 2; uint32 action_trans_id = 9; GCGActionType action_type = 3; uint32 controller_id = 10; }
+message GCGMessagePackNotify { repeated GCGMessagePack msg_pack_list = 8; uint32 server_seq = 7; }

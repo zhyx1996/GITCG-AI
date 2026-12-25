@@ -1,0 +1,92 @@
+syntax = "proto3";
+
+message GCGAskDuelRsp {
+  int32 retcode = 3;
+  GCGDuel duel = 10;
+}
+
+message GCGDuel {
+  repeated GCGPlayerField field_list = 1;
+  repeated GCGPVEIntention intention_list = 11;
+  repeated uint32 card_id_list = 4;
+  repeated GCGCard card_list = 15;
+  GCGPhase phase = 2;
+  uint32 game_id = 7;
+  uint32 round = 6;
+  uint32 server_seq = 10;
+  uint32 controller_id = 14;
+}
+
+message GCGPlayerField {
+  map<uint32, GCGZone> modify_zone_map = 8;
+  repeated GCGDiceSideType dice_side_list = 2;
+  GCGZone BENLPCKCKLL = 5;
+  GCGZone EBCPLLCEDJB = 1;
+  GCGZone BMOKPICFFJK = 6;
+  GCGZone EGFAAHDKNND = 10;
+  GCGZone DPDKMLHALOI = 12;
+  uint32 deck_card_num = 15;
+  uint32 OILJKBCFNMB = 3;
+  bool is_passed = 4;
+  uint32 OALBIACICOG = 7;
+  uint32 LDEAILBPGPO = 13;
+  uint32 controller_id = 14;
+}
+
+message GCGZone {
+  repeated uint32 card_list = 6;
+}
+
+message GCGPVEIntention {
+  repeated uint32 skill_id_list = 12;
+  uint32 card_guid = 4;
+}
+
+message GCGCard {
+  repeated uint32 skill_id_list = 15;
+  repeated uint32 tag_list = 1;
+  repeated GCGToken token_list = 10;
+  uint32 controller_id = 6;
+  uint32 guid = 11;
+  uint32 face_type = 8;
+  bool is_show = 14;
+  uint32 id = 13;
+}
+
+message GCGToken {
+  uint32 value = 2;
+  uint32 key = 1;
+}
+
+message GCGPhase {
+  map<uint32, uint32> allow_controller_map = 15;
+  GCGPhaseType phase_type = 4;
+}
+
+enum GCGPhaseType {
+  GCG_PHASE_TYPE_INVALID = 0;
+  GCG_PHASE_TYPE_START = 1;
+  GCG_PHASE_TYPE_DRAW = 2;
+  GCG_PHASE_TYPE_ON_STAGE = 3;
+  GCG_PHASE_TYPE_DICE = 4;
+  GCG_PHASE_TYPE_MAIN = 5;
+  GCG_PHASE_TYPE_END = 6;
+  GCG_PHASE_TYPE_DIE = 7;
+  GCG_PHASE_TYPE_FIN = 8;
+  GCG_PHASE_TYPE_PRE_MAIN = 9;
+  GCG_PHASE_TYPE_REROLL = 10;
+  GCG_PHASE_TYPE_REDRAW = 11;
+  GCG_PHASE_TYPE_DISCOVER = 12;
+}
+
+enum GCGDiceSideType {
+  GCG_DICE_SIDE_TYPE_INVALID = 0;
+  GCG_DICE_SIDE_TYPE_CRYO = 1;
+  GCG_DICE_SIDE_TYPE_HYDRO = 2;
+  GCG_DICE_SIDE_TYPE_PYRO = 3;
+  GCG_DICE_SIDE_TYPE_ELECTRO = 4;
+  GCG_DICE_SIDE_TYPE_GEO = 5;
+  GCG_DICE_SIDE_TYPE_DENDRO = 6;
+  GCG_DICE_SIDE_TYPE_ANEMO = 7;
+  GCG_DICE_SIDE_TYPE_PAIMON = 8;
+}

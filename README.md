@@ -8,9 +8,11 @@ AI绝赞Vibe Coding中……
 
 `nextgen.stages value --split-value` 从六层模型复制末两层和最终归一化层给价值分支。价值预训练只更新该分支和价值头。后续 `nextgen.stages ppo` 自动识别分支并联合更新，包括共享的前四层。旧权重仍使用原网络。
 
-基于 [Piovium](https://github.com/piovium/genius-invokation) 的无界面对战、教师决策采集和实体 Transformer 实验。使用 `gitcg==0.23.0` 和规则 7.2。只处理模拟器的行动选择，不连接游戏客户端。仓库不包含正式训练权重。
+基于 [Piovium](https://github.com/piovium/genius-invokation) 的无界面对战、教师决策采集和实体 Transformer 实验。使用 `gitcg==0.23.0` 和规则 7.2。模拟器对战不连接游戏客户端。Windows 下的 `capture-sidecar` 提供无 GUI 的七圣召唤网络状态采集服务，输出仍经过玩家视角输入层后才交给 AI。仓库不包含正式训练权重。
 
 **直接阅读**　[七类 AI 对战与模拟器回放](agents/README.md) ·　[50 局复盘与评测](evaluation/README.md) · [卡组数据](data/arena/import.json) · [第三方来源](NOTICE.md)
+
+需要从真实客户端读取七圣召唤局面时，先看 [`capture-sidecar/README.md`](capture-sidecar/README.md)。该服务只解码客户端收到的下行消息，不注入操作。对手隐藏手牌身份和骰面由客户端协议本身省略，模型输入仍通过 `visible-v1` 投影。
 
 ## 快速开始
 
@@ -84,6 +86,17 @@ python -m nextgen.evaluate runs/gpu500/best.pt runs/stages/ppo/best.pt --interme
 - [历史](nextgen/history.py) 保存本方最近 32 次选择，从最近 16 条公开事件取对手动作，分别标记无记录、未观察到动作和局部缺失。
 - [牌组池](arena/pool.py) 使用 4,332 副去重赛事牌组，支持留出卡牌和抽取历史策略快照。历史赛事版本与模拟规则版本不同。组牌参考见 [数据来源](NOTICE.md)。
 - [旧版模型](legacy/model.py) 与 [新版实验](nextgen/) 分离。正式训练前应按整局拆分，并隔离留出卡牌及衍生定义。
+
+## 真实客户端输入
+
+Windows 客户端采集使用 [采集 sidecar](capture-sidecar/README.md)。它只保留 GGScanner 的 GCG 协议解码、传输与解密链路，没有 GUI 或账号数据扫描。后台入口需要管理员 PowerShell 访问 pktmon，并在隐藏窗口启动 sidecar，把已解码下行消息转换为模型输入：
+
+```powershell
+.\capture-sidecar\start-service.ps1
+.\capture-sidecar\service-status.ps1
+```
+
+先启动服务，再启动或重新登录游戏。启动脚本需要管理员 PowerShell，服务本身在隐藏窗口后台运行。停止用 `.\capture-sidecar\stop-service.ps1`。当前 reducer 对若干附属状态和加骰变化仍标记为不完整，因此 `decision_ready` 保持 `false`，不能据此自动操作游戏。隐藏手牌身份和对手骰面在客户端下行数据中本来就是占位或空值，会由 `visible-v1` 输入层按玩家视角处理。
 
 ## 教师采集
 

@@ -5,9 +5,35 @@ import tempfile
 import unittest
 from importlib.util import find_spec
 
+from .mcp_server import DEFAULT_CHECKPOINT
+
+
+class ConfigurationTest(unittest.TestCase):
+    def test_default_transformer_is_latest_online_last(self):
+        self.assertEqual(DEFAULT_CHECKPOINT, Path("runs/v2-online-02/last.pt"))
+
 
 @unittest.skipUnless(find_spec("mcp"), "optional MCP SDK")
 class StdioTest(unittest.IsolatedAsyncioTestCase):
+    async def test_default_transformer_starts(self):
+        if not DEFAULT_CHECKPOINT.is_file():
+            self.skipTest("default Transformer checkpoint is not present")
+        from mcp import ClientSession, StdioServerParameters
+        from mcp.client.stdio import stdio_client
+        with tempfile.TemporaryDirectory() as tmp:
+            params = StdioServerParameters(command=sys.executable,
+                args=["-m", "arena.mcp_server", "--output", tmp])
+            async with stdio_client(params) as streams, ClientSession(*streams) as session:
+                await session.initialize()
+                reply = await session.call_tool("start_game", dict(
+                    deck="raiden", opponent="transformer", opponent_deck="raiden",
+                    seat=0, seed=6392, concise=True))
+                self.assertFalse(reply.isError, str(reply.content)[:200])
+                game = reply.structuredContent
+                self.assertEqual(game["status"], "choose")
+                abandoned = await session.call_tool("abandon", dict(game_id=game["game_id"]))
+                self.assertFalse(abandoned.isError, str(abandoned.content)[:200])
+
     async def test_agent(self):
         from mcp import ClientSession, StdioServerParameters
         from mcp.client.stdio import stdio_client
