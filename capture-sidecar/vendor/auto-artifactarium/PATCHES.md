@@ -29,12 +29,24 @@ with `to_bytes()` so debug dumps retain framing boundaries. Incoming direction
 is preserved through KCP; only incoming dispatch responses whose RSA seed was
 decoded establish a token response.
 
-The identity reader recognizes the reviewed 7.2 login layout and verifies the
-RSA seed in field 477 specifically before accepting success retcode 14 and game
-UID field 9. Key ID field 440 must be supported. It rejects malformed, duplicate
-or missing identity fields. No account login identifier, authentication token,
-seed or key is exported as identity. The source and capture-validation evidence
-are recorded in `docs/GENSHIN_EXPORT.md` and `docs/CAPTURE_UPSTREAM_AUDIT.md`.
+The identity reader and session handshake use one verified login wire schema:
+retcode 11, key ID 551, RSA seed 253 and game UID 9. The same parse checks the
+fields and RSA seed before accepting the game UID or establishing a token
+response. Key ID 551 maps to the retained key 5 material (private_key_5.pem).
+There is no game-version gate: a future release using this same layout continues
+to work. Older layouts have no fallback, even if they contain an otherwise valid
+RSA value in another field; malformed, duplicate, missing or conflicting fields
+are rejected. Only the public game UID and verified seed candidate are exposed
+internally to the sniffer. No account login identifier, authentication token,
+seed or key is exported as identity. The source is recorded in the module
+documentation.
+
+The typed roster and inventory envelopes and their command IDs follow
+[Irminsul's 7.3 dependency](https://github.com/konkers/auto-artifactarium/commit/971b063d65e1ab8a6a411f25422c7a01d4af783c).
+In this sidecar only, the typed `matches_item_packet` and `matches_avatar_packet`
+readers accept reviewed small record sets without the legacy ten-item floor.
+The older generic helpers remain for compatibility with the vendored upstream
+calls. This does not enable GGScanner's account scanning.
 
 Both KCP directions share one active conversation. Incoming explicit
 establishment controls select it; delayed data and controls from retired

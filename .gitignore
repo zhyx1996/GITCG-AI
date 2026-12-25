@@ -18,7 +18,6 @@ capture-sidecar/runs/
 *.pem
 capture-sidecar/**/keys/*
 !capture-sidecar/keys/gi.json
-!capture-sidecar/vendor/auto-artifactarium/keys/private_key_4.pem
 !capture-sidecar/vendor/auto-artifactarium/keys/private_key_5.pem
 *.pcap
 *.pcapng

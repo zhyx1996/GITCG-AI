@@ -61,7 +61,7 @@ use crate::kcp::KcpSniffer;
 pub use crate::unk_util::Achievement;
 pub use crate::unk_util::{
     matches_achievement_all_data_notify, matches_avatars_all_data_notify,
-    matches_get_player_token_rsp, matches_items_all_data_notify,
+    matches_items_all_data_notify,
 };
 
 fn bytes_as_hex(bytes: &[u8]) -> String {
@@ -100,8 +100,8 @@ pub enum ConnectionPacket {
 
 #[repr(u16)]
 enum CommandId {
-    AvatarDataNotify = 6586,
-    PlayerStoreNotify = 8132,
+    AvatarDataNotify = 3249,
+    PlayerStoreNotify = 28546,
 }
 
 /// A framed game command with separate protobuf header and body.
@@ -126,7 +126,7 @@ pub struct GameCommand {
     /// An incoming dispatch response whose encrypted session seed was verified.
     /// Never inferred from a command ID or from unrecognized protobuf fields.
     pub is_token_response: bool,
-    /// Public game UID validated against this command's supported login layout.
+    /// Public game UID validated by the current login wire schema.
     pub account_uid: Option<u32>,
     #[allow(unused)]
     pub header_len: u16,
@@ -268,17 +268,11 @@ impl GameSniffer {
         self.rejected_commands
     }
     pub fn new() -> Self {
-        let pem_data_4 = include_str!("../keys/private_key_4.pem");
         let pem_data_5 = include_str!("../keys/private_key_5.pem");
-
-        let rsa_4 = RsaPrivateKey::from_pkcs1_pem(pem_data_4);
         let rsa_5 = RsaPrivateKey::from_pkcs1_pem(pem_data_5);
 
         GameSniffer {
-            rsa_keys: vec![rsa_4, rsa_5]
-                .iter()
-                .filter_map(|rsa_key| rsa_key.clone().ok())
-                .collect(),
+            rsa_keys: rsa_5.into_iter().collect(),
             ..Default::default()
         }
     }
@@ -319,14 +313,14 @@ impl GameSniffer {
             None => {
                 self.last_error = Some("frame is not a supported game UDP packet".into());
                 return None;
-            },
+            }
         };
         match packet {
             ConnectionPacket::HandshakeRequested => {
                 info!("handshake requested, resetting state");
                 self.reset_connection_state(false);
                 Some(GamePacket::Connection(packet))
-            },
+            }
             ConnectionPacket::Disconnected { conv_id } => {
                 if conv_id.is_some_and(|conv_id| {
                     self.active_conv.is_some_and(|current| current != conv_id)
@@ -337,7 +331,7 @@ impl GameSniffer {
                 self.reset_connection_state(true);
                 self.last_error = Some("game connection closed; capture a new login".into());
                 Some(GamePacket::Connection(packet))
-            },
+            }
             ConnectionPacket::HandshakeEstablished { conv_id } => {
                 if let Some(conv_id) = conv_id {
                     if self.awaiting_handshake
@@ -349,7 +343,7 @@ impl GameSniffer {
                     self.active_conv = Some(conv_id);
                 }
                 Some(GamePacket::Connection(packet))
-            },
+            }
 
             ConnectionPacket::SegmentData(direction, kcp_seg) => {
                 if self.awaiting_handshake {
@@ -378,7 +372,7 @@ impl GameSniffer {
                         direction, kcp_seg,
                     ))),
                 }
-            },
+            }
         }
     }
 
@@ -406,7 +400,7 @@ impl GameSniffer {
                 Err(error) => {
                     self.last_error = Some(error.into());
                     return None;
-                },
+                }
             };
             let commands = data
                 .into_iter()
@@ -436,7 +430,7 @@ impl GameSniffer {
                     Some(key) => {
                         self.key = Some(Dispatch(key));
                         self.key.as_ref().unwrap()
-                    },
+                    }
                     None => {
                         let version = u16::from_be_bytes([data[0], data[1]]) ^ 0x4567;
                         self.reject_command(format!(
@@ -444,9 +438,9 @@ impl GameSniffer {
                         ));
                         error!("No dispatch key found");
                         return None;
-                    },
+                    }
                 }
-            },
+            }
             Some(Dispatch(k)) => {
                 let mut test = data.clone();
                 decrypt_command(k, &mut test);
@@ -490,10 +484,10 @@ impl GameSniffer {
                             self.reject_command("session decryption failed; login handshake may be missing or protocol unsupported".into());
                             error!("Couldn't bruteforce from deduced keys");
                             return None;
-                        },
+                        }
                     }
                 }
-            },
+            }
             Some(Key::Session(k)) => {
                 let mut test = data.clone();
                 decrypt_command(k, &mut test);
@@ -508,7 +502,7 @@ impl GameSniffer {
                     error!("Session key dead, relaunch game");
                     return None;
                 }
-            },
+            }
         };
 
         let key = match key_r {
@@ -522,7 +516,7 @@ impl GameSniffer {
             None => {
                 self.reject_command("decrypted command has an invalid header or length".into());
                 return None;
-            },
+            }
         };
 
         if !self.decompress(direction, &mut command) {
@@ -544,12 +538,10 @@ impl GameSniffer {
         // }
 
         if direction == PacketDirection::Received && matches!(self.key, Some(Dispatch(_))) {
-            if let Some(possible_seeds) =
-                matches_get_player_token_rsp(command.proto_data.clone(), self.rsa_keys.clone())
-            {
+            if let Some((uid, seed)) = identity::token_login(&command.proto_data, &self.rsa_keys) {
                 command.is_token_response = true;
-                command.account_uid = identity::token_uid(&command.proto_data, &self.rsa_keys);
-                self.possible_seeds = possible_seeds;
+                command.account_uid = Some(uid);
+                self.possible_seeds = vec![seed];
                 info!(?self.possible_seeds, "setting new possible session seeds");
                 self.sent_time = command
                     .parse_header::<PacketHead>()
@@ -576,7 +568,7 @@ fn compressed_len(command: &GameCommand) -> Option<usize> {
     match header.unknown_fields().get(COMPRESSED_LEN_FIELD)? {
         protobuf::UnknownValueRef::Varint(declared) => {
             Some(usize::try_from(declared).unwrap_or(usize::MAX))
-        },
+        }
         _ => None,
     }
 }
@@ -610,13 +602,13 @@ impl GameSniffer {
                     .expect("decompressed command body fits its frame length");
                 command.proto_data = raw;
                 true
-            },
+            }
             Err(error) => {
                 *slot = None;
                 warn!(?direction, command_id = command.command_id, decompressed = raw_len, %error,
                     "compressed message did not decode; skipping later compressed messages until the next handshake");
                 false
-            },
+            }
         }
     }
 }
@@ -747,8 +739,9 @@ mod capture_state_tests {
             .unwrap();
         assert!(token.is_token_response);
         assert_eq!(
-            token.account_uid, None,
-            "unknown token layouts stay unidentified"
+            token.account_uid,
+            Some(800_000_001),
+            "the verified game UID is retained without exporting any account login identifier"
         );
         sniffer
     }
@@ -761,9 +754,13 @@ mod capture_state_tests {
             .unwrap();
         let mut body = Vec::new();
         let mut out = CodedOutputStream::vec(&mut body);
+        // Current login wire layout: game UID, success retcode, key ID and RSA seed.
         // An overlapping body field must not replace the PacketHead timestamp.
         out.write_uint64(6, 17).unwrap();
-        out.write_bytes(883, BASE64_STANDARD.encode(encrypted).as_bytes())
+        out.write_uint64(9, 800_000_001).unwrap();
+        out.write_uint32(11, 0).unwrap();
+        out.write_uint32(551, 5).unwrap();
+        out.write_bytes(253, BASE64_STANDARD.encode(encrypted).as_bytes())
             .unwrap();
         out.flush().unwrap();
         drop(out);
@@ -783,6 +780,70 @@ mod capture_state_tests {
         );
     }
 
+    fn command_with_body(body: Vec<u8>) -> Vec<u8> {
+        let mut header = PacketHead::new();
+        header.sent_ms = 1700000000000;
+        command_frame(&header.write_to_bytes().unwrap(), &body)
+    }
+
+    fn unverified_login_counters(sniffer: &mut GameSniffer) {
+        let current_key = RsaPublicKey::from(&sniffer.rsa_keys[0]);
+        let encrypted = current_key
+            .encrypt(&mut OsRng, Pkcs1v15Encrypt, &123456789u64.to_be_bytes())
+            .unwrap();
+        let encoded = BASE64_STANDARD.encode(encrypted);
+        let mut wrong_seed_field = Vec::new();
+        let mut out = CodedOutputStream::vec(&mut wrong_seed_field);
+        out.write_uint64(9, 800_000_001).unwrap();
+        out.write_uint32(11, 0).unwrap();
+        out.write_uint32(551, 5).unwrap();
+        out.write_bytes(883, encoded.as_bytes()).unwrap();
+        out.flush().unwrap();
+        drop(out);
+
+        // Previous login layout, even when the key ID and RSA material match.
+        let mut legacy_layout = Vec::new();
+        let mut out = CodedOutputStream::vec(&mut legacy_layout);
+        out.write_string(5, "900000002").unwrap();
+        out.write_uint64(9, 800_000_001).unwrap();
+        out.write_uint32(14, 0).unwrap();
+        out.write_uint32(440, 5).unwrap();
+        out.write_bytes(477, encoded.as_bytes()).unwrap();
+        out.flush().unwrap();
+        drop(out);
+
+        // Current layout with a seed encrypted for an unrelated key.
+        let other_key = RsaPrivateKey::new(&mut OsRng, 1024).unwrap();
+        let other_encrypted = RsaPublicKey::from(&other_key)
+            .encrypt(&mut OsRng, Pkcs1v15Encrypt, &123456789u64.to_be_bytes())
+            .unwrap();
+        let other_encoded = BASE64_STANDARD.encode(other_encrypted);
+        let mut unrelated_key = Vec::new();
+        let mut out = CodedOutputStream::vec(&mut unrelated_key);
+        out.write_uint64(9, 800_000_001).unwrap();
+        out.write_uint32(11, 0).unwrap();
+        out.write_uint32(551, 5).unwrap();
+        out.write_bytes(253, other_encoded.as_bytes()).unwrap();
+        out.flush().unwrap();
+        drop(out);
+
+        for body in [wrong_seed_field, legacy_layout, unrelated_key] {
+            let command = sniffer
+                .receive_command(command_with_body(body), PacketDirection::Received)
+                .unwrap();
+            assert!(!command.is_token_response);
+            assert_eq!(command.account_uid, None);
+            assert!(!sniffer.key_exchange_captured());
+            assert!(sniffer.sent_time.is_none());
+        }
+    }
+
+    #[test]
+    fn unverified_or_legacy_seed_layouts_cannot_establish_a_session() {
+        let mut sniffer = GameSniffer::new().set_initial_keys(HashMap::from([(0, vec![0; 4096])]));
+        unverified_login_counters(&mut sniffer);
+    }
+
     #[test]
     fn outgoing_rsa_seed_does_not_mark_a_response_or_change_key_exchange_state() {
         let mut sniffer = GameSniffer::new().set_initial_keys(HashMap::from([(0, vec![0; 4096])]));
@@ -800,7 +861,9 @@ mod capture_state_tests {
             .receive_command(bytes, PacketDirection::Received)
             .unwrap();
         assert!(incoming.is_token_response);
+        assert_eq!(incoming.account_uid, Some(800_000_001));
         assert!(sniffer.key_exchange_captured());
+        assert_eq!(sniffer.possible_seeds, vec![123456789]);
         assert_eq!(sniffer.sent_time, Some(1700000000000));
         let ordinary = sniffer
             .receive_command(dispatch_command(&[8, 42]), PacketDirection::Received)
@@ -1109,20 +1172,149 @@ mod capture_state_tests {
         assert!(sniffer.sent_time.is_none());
         assert!(sniffer.client_seed.is_none());
     }
+
+    /// The typed readers use reviewed 7.3 command IDs and outer field numbers.
+    /// The wire fixture deliberately spells out the numbers instead of deriving
+    /// them from the generated structs, so a schema regression cannot pass by
+    /// changing both the writer and the reader.
+    #[test]
+    fn typed_73_roster_and_store_decode_small_batches() {
+        use crate::r#gen::protos::{
+            AvatarDataNotify, AvatarInfo, Equip, Item, PacketWithItems, PropValue, Reliquary,
+            Weapon,
+        };
+        use protobuf::Message;
+
+        fn wire_varint(mut value: u64, out: &mut Vec<u8>) {
+            loop {
+                let mut byte = (value & 0x7f) as u8;
+                value >>= 7;
+                if value != 0 {
+                    byte |= 0x80;
+                }
+                out.push(byte);
+                if value == 0 {
+                    break;
+                }
+            }
+        }
+        fn wire_bytes(tag: u64, bytes: &[u8], out: &mut Vec<u8>) {
+            wire_varint((tag << 3) | 2, out);
+            wire_varint(bytes.len() as u64, out);
+            out.extend_from_slice(bytes);
+        }
+
+        let mut first_weapon = Equip::new();
+        let mut weapon = Weapon::new();
+        weapon.level = 20;
+        first_weapon.set_weapon(weapon);
+        let mut second_artifact = Equip::new();
+        let mut artifact = Reliquary::new();
+        artifact.level = 1;
+        artifact.main_prop_id = 1;
+        second_artifact.set_reliquary(artifact);
+        let equipment = [(201, 1001, first_weapon), (101, 1002, second_artifact)];
+        // Store notifications in 7.3 carry Item records as field 14. A short
+        // store still has to survive; older field 5 is not this typed layout.
+        let mut store_wire = Vec::new();
+        let mut old_store_wire = Vec::new();
+        for (item_id, guid, equip) in equipment {
+            let mut item = Item::new();
+            item.item_id = item_id;
+            item.guid = guid;
+            item.set_equip(equip);
+            wire_bytes(14, &item.write_to_bytes().unwrap(), &mut store_wire);
+            wire_bytes(5, &item.write_to_bytes().unwrap(), &mut old_store_wire);
+        }
+        let store = PacketWithItems::parse_from_bytes(&store_wire).unwrap();
+        assert_eq!(store.items.len(), 2);
+        assert!(
+            matches!(PacketWithItems::parse_from_bytes(&old_store_wire), Ok(ref old) if old.items.is_empty())
+        );
+
+        let mut roster_wire = Vec::new();
+        let mut old_roster_wire = Vec::new();
+        for (avatar_id, guid) in [(10_000_001, 2001), (10_000_002, 2002)] {
+            let mut avatar = AvatarInfo::new();
+            avatar.avatar_id = avatar_id;
+            avatar.guid = guid;
+            avatar.avatar_type = 1;
+            let mut level = PropValue::new();
+            level.val = 20;
+            avatar.prop_map.insert(4001, level);
+            wire_bytes(3, &avatar.write_to_bytes().unwrap(), &mut roster_wire);
+            wire_bytes(6, &avatar.write_to_bytes().unwrap(), &mut old_roster_wire);
+        }
+        let roster = AvatarDataNotify::parse_from_bytes(&roster_wire).unwrap();
+        assert_eq!(roster.avatar_list.len(), 2);
+        assert!(
+            matches!(AvatarDataNotify::parse_from_bytes(&old_roster_wire), Ok(ref old) if old.avatar_list.is_empty())
+        );
+
+        let frame = |id: u16, body: Vec<u8>| {
+            let mut bytes = 0x4567u16.to_be_bytes().to_vec();
+            bytes.extend_from_slice(&id.to_be_bytes());
+            bytes.extend_from_slice(&0u16.to_be_bytes());
+            bytes.extend_from_slice(&(body.len() as u32).to_be_bytes());
+            bytes.extend_from_slice(&body);
+            bytes.extend_from_slice(&0x89ABu16.to_be_bytes());
+            GameCommand::try_new(bytes, PacketDirection::Received).unwrap()
+        };
+        let store_command = frame(28546, store_wire);
+        let roster_command = frame(3249, roster_wire);
+        assert!(store_command.is_player_store_notify());
+        assert!(roster_command.is_avatar_data_notify());
+        assert_eq!(matches_item_packet(&store_command).unwrap().len(), 2);
+        assert_eq!(matches_avatar_packet(&roster_command).unwrap().len(), 2);
+        assert!(matches_item_packet(&roster_command).is_none());
+        assert!(matches_avatar_packet(&store_command).is_none());
+    }
 }
 
 pub fn matches_item_packet(game_command: &GameCommand) -> Option<Vec<r#gen::protos::Item>> {
-    if !game_command.is_player_store_notify() {
-        return None;
-    }
-
-    return matches_items_all_data_notify(&game_command.proto_data);
+    game_command
+        .is_player_store_notify()
+        .then(|| {
+            game_command
+                .parse_proto::<r#gen::protos::PacketWithItems>()
+                .ok()
+        })
+        .flatten()
+        .map(|packet| {
+            packet
+                .items
+                .into_iter()
+                .filter(|item| {
+                    item.guid != 0
+                        && item.item_id != 0
+                        && item.has_equip()
+                        && (item.equip().has_weapon() || item.equip().has_reliquary())
+                })
+                .collect::<Vec<_>>()
+        })
+        .filter(|items| !items.is_empty())
 }
 
 pub fn matches_avatar_packet(game_command: &GameCommand) -> Option<Vec<r#gen::protos::AvatarInfo>> {
-    if !game_command.is_avatar_data_notify() {
-        return None;
-    }
-
-    return matches_avatars_all_data_notify(&game_command.proto_data);
+    game_command
+        .is_avatar_data_notify()
+        .then(|| {
+            game_command
+                .parse_proto::<r#gen::protos::AvatarDataNotify>()
+                .ok()
+        })
+        .flatten()
+        .map(|packet| {
+            packet
+                .avatar_list
+                .into_iter()
+                .filter(|avatar| {
+                    avatar.guid != 0
+                        && avatar.avatar_id >= 10_000_000
+                        && avatar.avatar_type == 1
+                        && avatar.prop_map.contains_key(&4001)
+                })
+                .collect::<Vec<_>>()
+        })
+        .filter(|avatars| !avatars.is_empty())
 }

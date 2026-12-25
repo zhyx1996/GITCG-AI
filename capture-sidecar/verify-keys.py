@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify the three fixed materials required by the capture sidecar build.
+"""Verify the fixed materials required by the current capture sidecar build.
 
 These are public protocol materials tracked by GGScanner at its pinned commit.
 They are not account credentials or per-session capture keys. This check rejects
@@ -13,8 +13,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 FILES = {
     "keys/gi.json": "e0e1fcbfb6aa5d727367a60574b7688a4da14abe12c5a3bdad3a7fc87c694d18",
-    "vendor/auto-artifactarium/keys/private_key_4.pem":
-        "c43fafade9dbc63440339fab24fa19d5ae78bc69e60d66ee956d951d6ff6392f",
     "vendor/auto-artifactarium/keys/private_key_5.pem":
         "6a3fbd53387f9d13230f8558e40df18ad3a8fc11fc23da83a202eedc3bd70ce3",
 }

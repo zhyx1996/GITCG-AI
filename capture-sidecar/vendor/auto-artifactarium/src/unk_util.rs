@@ -1,60 +1,13 @@
 use std::collections::HashMap;
 
-use base64::Engine;
-use base64::prelude::BASE64_STANDARD;
 use protobuf::Message;
 use protobuf::UnknownValueRef::*;
-use rsa::{Pkcs1v15Encrypt, RsaPrivateKey};
 
 use crate::r#gen::protos::AvatarDataNotify;
 use crate::r#gen::protos::AvatarInfo;
 use crate::r#gen::protos::Item;
 use crate::r#gen::protos::PacketWithItems;
 use crate::r#gen::protos::Unk;
-
-pub fn matches_get_player_token_rsp(
-    data: Vec<u8>,
-    rsa_keys: Vec<RsaPrivateKey>,
-) -> Option<Vec<u64>> {
-    let d_msg = Unk::parse_from_bytes(&data);
-    match d_msg {
-        Ok(d_msg) => {
-            let mut to_ret: Vec<u64> = vec![];
-            let unknown_fields = d_msg.unknown_fields();
-            for (field_number, field_data) in unknown_fields.iter() {
-                tracing::debug!("field: {}: {:?}", field_number, field_data);
-                let possible_encrypted = match field_data {
-                    LengthDelimited(encrypted_bytes) => {
-                        let encrypted = BASE64_STANDARD.decode(encrypted_bytes);
-                        match encrypted {
-                            Ok(encrypted) => Some(encrypted),
-                            _ => None,
-                        }
-                    },
-                    _ => None,
-                };
-                let possible_seeds: Vec<u64> = match possible_encrypted {
-                    Some(possible_encrypted) => rsa_keys
-                        .iter()
-                        .filter_map(|key| key.decrypt(Pkcs1v15Encrypt, &possible_encrypted).ok())
-                        .collect::<Vec<Vec<u8>>>()
-                        .iter()
-                        .filter(|&seed| seed.len() == 8)
-                        .map(|seed| u64::from_be_bytes(seed.as_slice().try_into().unwrap()))
-                        .collect(),
-                    _ => vec![],
-                };
-                to_ret.extend(possible_seeds)
-            }
-            if to_ret.len() != 0 {
-                Some(to_ret)
-            } else {
-                None
-            }
-        },
-        _ => None,
-    }
-}
 
 #[derive(Clone, Default)]
 pub struct Achievement {
@@ -83,7 +36,7 @@ pub fn matches_achievement_all_data_notify(data: Vec<u8>) -> Option<Vec<Achievem
                         match d_msg_inside {
                             Ok(d_msg_inside) => {
                                 unknown_fields_inside = d_msg_inside.unknown_fields().clone()
-                            },
+                            }
                             _ => continue,
                         }
                         let mut achievement_map: HashMap<u32, u64> = HashMap::new();
@@ -92,7 +45,7 @@ pub fn matches_achievement_all_data_notify(data: Vec<u8>) -> Option<Vec<Achievem
                             match field_data_inside {
                                 Varint(value) => {
                                     let _ = achievement_map.insert(field_number_inside, value);
-                                },
+                                }
                                 _ => return None, // because proto has only repeated Achievement and repeated uint32, this isn't the right packet.
                             }
                         }
@@ -102,10 +55,10 @@ pub fn matches_achievement_all_data_notify(data: Vec<u8>) -> Option<Vec<Achievem
                                 if field_number != x {
                                     return None;
                                 } // if we found several possible tags for the list. Not possible.
-                            },
+                            }
                             None => list_tag = Some(field_number),
                         }
-                    },
+                    }
                     _ => (),
                 }
             }
@@ -129,7 +82,7 @@ pub fn matches_achievement_all_data_notify(data: Vec<u8>) -> Option<Vec<Achievem
                                 } else {
                                     tag_finish_timestamp
                                 }
-                            },
+                            }
                             _ => Some(tag),
                         }
                     }
@@ -171,7 +124,7 @@ pub fn matches_achievement_all_data_notify(data: Vec<u8>) -> Option<Vec<Achievem
             }
             assert!(achievements.len() > 0);
             Some(achievements)
-        },
+        }
         _ => None,
     }
 }

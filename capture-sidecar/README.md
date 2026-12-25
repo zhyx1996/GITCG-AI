@@ -1,6 +1,6 @@
 # GCG 采集辅助程序
 
-该目录是从 GGScanner 中抽出的七圣召唤采集链路，只有命令行，没有 GUI。它监听 UDP 22101 和 22102，解密并解压游戏流量，只发布服务端下行的 21064 开局快照与 1527 增量消息。桌面服务会隐藏其控制台窗口。
+该目录是参考 GGScanner 整理的七圣召唤采集链路，只有命令行，没有 GUI。它监听 UDP 22101 和 22102，解密并解压游戏流量，只发布服务端下行的 21064 开局快照与 1527 增量消息。桌面服务会隐藏其控制台窗口。
 
 ## 构建
 
@@ -39,7 +39,9 @@ cargo build --manifest-path capture-sidecar/Cargo.toml --release
 
 ## 来源与边界
 
-协议解码参考 GGScanner 提交 `d9a0baaf` 的 GCG 实现，字段固定到本项目发布的 `cmd_gcg_live.proto` 和 `cmd_gcg_pack.proto`；7.3 字段号另与 Open-Shen 的固定版本协议定义核对。传输实现取自 GGScanner 修改过的 `auto-artifactarium`，保留 MIT 许可。`keys/gi.json` 与 `vendor/auto-artifactarium/keys/private_key_{4,5}.pem` 是上游仓库分发的静态协议分发材料，不是账号凭据或本次会话密钥，随本项目一起分发以便新克隆直接构建。`python capture-sidecar/verify-keys.py` 可以核对三份材料的 SHA-256；不要提交实时抓包、抓包日志、账号数据或动态会话密钥。sidecar 只消费本机已解密的客户端下行数据，不注入操作。
+七圣消息解码与实时接线是本项目在 `GGScanner` 提交 `d9a0baaf` 的抓包与传输实现基础上编写的本地适配，GGScanner `v2026.12.25`（`dde62008`）主线不含这部分 GCG 解码。字段固定到本项目发布的 `cmd_gcg_live.proto` 和 `cmd_gcg_pack.proto`，并与 Open-Shen 的固定版本协议定义核对。`v2026.12.25` 之后的 `7066353f` 是文档更新，没有新的 GCG 或传输修改。
+
+`vendor/auto-artifactarium` 保留 MIT 许可，基于 GGScanner `v2026.12.25` 的登录与传输实现，补齐角色和背包的字段号与命令 ID，以及短批量读取；保留本项目已有的 Oodle 解压、握手重置、会话隔离和 GCG 下行发布。角色与背包读取只在这份共享库中补齐，不启用 GGScanner 的账号扫描流程。本项目只接受已核实的当前登录协议布局；身份与握手会一次性校验游戏 UID、retcode、key ID 和 RSA 种子字段。它不按游戏版本号限制，未来版本沿用同一布局仍可使用；旧布局没有回退。`keys/gi.json` 与 `vendor/auto-artifactarium/keys/private_key_5.pem` 是上游仓库分发的静态协议材料，不是账号凭据或本次会话密钥，随本项目一起分发以便新克隆直接构建。`python capture-sidecar/verify-keys.py` 可以核对两份材料的 SHA-256；不要提交实时抓包、抓包日志、账号数据或动态会话密钥。sidecar 只消费本机已解密的客户端下行数据，不注入操作。
 
 7.3 的生成定义并不给所有 GCG 字段恢复语义名。未确定语义的 `GCGMsgSkillResult`、`GCGMsgNoDamageSkillResult`、`GCGMsgTokenChange`、`GCGMsgUseLegend` 字段保留原名和原 wire 编号。`GCGMsgFieldUpdate` 与 `GCGPlayerField` 使用同一组混淆 GCGZone 字段名，当前样本已确认并同时输出角色、手牌、召唤物、支援和出战区语义别名，只更新消息中实际出现的区域。`UseLegend` 的布尔值及 `GCGMsgSkillResult` 中仍无确定语义的字段不用于推断公开手牌或资源。
 
