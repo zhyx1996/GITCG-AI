@@ -60,7 +60,7 @@ class GameSeat:
                 if opponent == "transformer":
                     digest = sha256(Path(checkpoint).read_bytes()).hexdigest()
                     report = match(names, decks, seed, game, checkpoint=checkpoint,
-                                   controller=self.decide, full_policy=True)
+                                   controller=self.decide, preview_labels=True, full_policy=True)
                     report["checkpoint_sha256"] = digest
                     rows = [json.loads(line) for line in (game/"decisions.jsonl").read_bytes().splitlines()]
                     folder.mkdir(parents=True)
@@ -68,7 +68,7 @@ class GameSeat:
                         copyfile(game/name, folder/name)
                 else:
                     report, rows = match(names, decks, seed, game, checkpoint=checkpoint,
-                                         headless=True, controller=self.decide)
+                                         headless=True, controller=self.decide, preview_labels=True)
                     folder.mkdir(parents=True)
             winner = report["winner"]
             result = "draw" if winner is None else "win" if winner == self.seat else "loss"

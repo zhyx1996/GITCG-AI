@@ -12,7 +12,7 @@ from .catalog import RULES
 SCHEMA = "piovium-training-archive-v1"
 MCP_SCHEMA = "piovium-mcp-training-v1"
 ROW_FIELDS = ("phase", "global", "entities", "legal_actions", "history",
-              "resources", "chosen", "next_public_count", "card_ledger")
+              "resources", "chosen", "next_public_count", "card_ledger", "preview_v1")
 
 
 def compact(value):

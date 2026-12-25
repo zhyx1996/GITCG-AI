@@ -81,6 +81,11 @@ class StdioTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(current["status"], "finished")
                 recording = await call("recording", game_id=current["game_id"])
                 self.assertTrue(Path(tmp, current["game_id"], "training.jsonl").is_file())
+                rows = [json.loads(line)["observation"] for line in
+                        Path(tmp, current["game_id"], "training.jsonl").read_bytes().splitlines()]
+                self.assertTrue(rows)
+                for r in rows:
+                    self.assertEqual(len(r["preview_v1"]), len(r["legal_actions"]))
                 self.assertIn("training.jsonl", recording["training"])
                 log = Path(tmp)/current["game_id"]/"agent.jsonl"
                 rows = [json.loads(line) for line in log.read_bytes().splitlines()]

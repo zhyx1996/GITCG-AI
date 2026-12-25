@@ -58,3 +58,4 @@ python -m nextgen.mcp_archive runs/mcp/<game-id> --out runs/training-material/<a
 首次获得行动权时填写 strategy，说明整局方向。每个新回合第一次行动时填写 round_plan，说明本回合如何应对双方角色、召唤物、手牌、骰子和行动权。连续快速行动的第一次填写 action_sequence_plan，说明这段连续行动的目标。局面变化后重新检查并更新计划，计划可以中途修改。
 不要输出候选编号以外的自造动作，不要重复提交过期 decision。遇到响应丢失先调用 state。直到工具返回 finished，再调用 recording 保存训练素材路径。
 ```
+新启动的 MCP 进程在动作选定后按合法候选顺序保存 preview_v1。缺少可用预览的候选记为 null。training.jsonl 保存 Agent 侧标签，对阵 Transformer 时 decisions.jsonl 还保存双方标签。旧记录缺失此字段时跳过预览监督。
