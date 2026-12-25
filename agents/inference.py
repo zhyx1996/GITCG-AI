@@ -1,7 +1,11 @@
 """Stateless JSON-lines inference for a future UI adapter. No game or network access."""
 import json
+from functools import lru_cache
+from pathlib import Path
 import os
 import sys
+from uuid import uuid4
+
 import torch
 from nextgen.catalog import Catalog
 from nextgen.features import batch
@@ -9,29 +13,63 @@ from nextgen.policy import Policy
 from nextgen.sampling import choose
 
 VERSION='gitcg-visible-v1'
+rollout_pipe = None
+
+
+@lru_cache(maxsize=8)
+def _encoder(key):
+    from nextgen.ledger import ledger_batch
+    state = torch.load(key[0], map_location='meta', weights_only=True, mmap=True)
+    return ledger_batch if 'ledger_flags.weight' in state else batch
+
+
+@lru_cache(maxsize=1)
+def _worker_catalog():
+    return Catalog()
+
+
+def _load_policy(checkpoint, device, seed):
+    state = torch.load(checkpoint, map_location='cpu', weights_only=True) if checkpoint else None
+    # Construction is CPU-only. Keep each game's sampling generator independent.
+    with torch.random.fork_rng(devices=[]):
+        torch.random.default_generator.manual_seed(seed)
+        if state is not None and 'ledger_flags.weight' in state:
+            from nextgen.ledger_policy import LedgerPolicy
+            policy = LedgerPolicy()
+            policy.load_state_dict(state)
+        else:
+            policy = Policy()
+            if state is not None:
+                policy.restore_state(state)
+    return policy.eval().requires_grad_(False).to(device), Catalog()
+
+
+@lru_cache(maxsize=3)
+def _cached_policy(path, mtime_ns, size, device):
+    # Online rollouts use immutable numbered snapshots, never a training model.
+    return _load_policy(path, device, 42)
+
 
 class Inference:
     def __init__(self,seed=42,checkpoint=None,*,top_p=.8):
         self.top_p=top_p
+        if rollout_pipe is not None and checkpoint:
+            path = Path(checkpoint).resolve()
+            stat = path.stat()
+            self.remote = (str(path), stat.st_mtime_ns, stat.st_size), uuid4().hex, seed, top_p
+            self.trained = True
+            return
         torch.set_num_threads(2)
-        with torch.random.fork_rng():
-            torch.manual_seed(seed)
-            self.policy=Policy().eval().requires_grad_(False)
         self.trained = checkpoint is not None
-        if self.trained:
-            state = torch.load(checkpoint, map_location="cpu", weights_only=True)
-            if "ledger_flags.weight" in state:
-                from nextgen.ledger_policy import LedgerPolicy
-                with torch.random.fork_rng():
-                    self.policy = LedgerPolicy().eval().requires_grad_(False)
-                self.policy.load_state_dict(state)
-            else:
-                self.policy.restore_state(state)
-        self.catalog=Catalog()
-        requested = os.environ.get("GI_TCG_INFERENCE_DEVICE", "cpu")
-        self.device = torch.device(requested if requested == "cuda" and
-                                   torch.cuda.is_available() else "cpu")
-        self.policy.to(self.device)
+        requested = os.environ.get('GI_TCG_INFERENCE_DEVICE', 'cpu')
+        self.device = (torch.device('cuda', torch.cuda.current_device())
+                       if requested == 'cuda' and torch.cuda.is_available() else torch.device('cpu'))
+        if checkpoint and os.getenv('V2_CACHE_INFERENCE') == '1':
+            path = Path(checkpoint).resolve()
+            stat = path.stat()
+            self.policy, self.catalog = _cached_policy(path, stat.st_mtime_ns, stat.st_size, self.device)
+        else:
+            self.policy, self.catalog = _load_policy(checkpoint, self.device, seed)
         self.rng=torch.Generator(device=self.device).manual_seed(seed)
 
     @torch.inference_mode()
@@ -44,6 +82,17 @@ class Inference:
             if e['side']=='opponent' and (e['kind']=='hand_card' or
                     any(k.startswith('dice_') and k!='dice_count' for k in e['features'])):
                 raise ValueError('opponent private information')
+        if hasattr(self, 'remote'):
+            # Keep CPU collation parallel. Only compact indices cross the pipe.
+            features = _encoder(self.remote[0])([row], _worker_catalog(), indexed=True)
+            rollout_pipe.send((*self.remote, {k: v[0].numpy() for k,v in features.items()}))
+            if not rollout_pipe.poll(120):
+                raise TimeoutError('rollout inference timed out')
+            reply = rollout_pipe.recv()
+            if isinstance(reply, str):
+                raise RuntimeError(reply)
+            action, self.last_logp = reply
+            return dict(schema=VERSION, request_id=request['request_id'], action=action, trained=True)
         encode = getattr(self.policy, "batch_inputs", batch)
         x={key: value.to(self.device) for key, value in encode([row],self.catalog).items()}
         logits=self.policy(**x)[0]

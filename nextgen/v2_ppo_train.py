@@ -47,8 +47,13 @@ def gae(values, outcome, gamma=0.995, decay=0.95):
 
 
 def expand(features, catalog, device):
-    table = catalog.features.to(device)
-    return {key: table[value.squeeze(-1).long()] if key in CARD_KEYS else value.to(device)
+    # The catalog is immutable for the lifetime of an online run.
+    key = (torch.device(device), id(catalog.features))
+    if getattr(catalog, '_expanded_key', None) != key:
+        catalog._expanded_table = catalog.features.to(device)
+        catalog._expanded_key = key
+    table = catalog._expanded_table
+    return {key: table[value.squeeze(-1).to(device=device, dtype=torch.long)] if key in CARD_KEYS else value.to(device)
             for key, value in features.items()}
 
 
@@ -101,14 +106,16 @@ def preview_loss(model, actions, tokens, rows, device):
 
 
 def update(model, optimizer, rows, advantages, catalog, device, batch_size, preview_weight,
-           *, imitation=None, bc_weight=0.):
+           *, imitation=None, bc_weight=0., clip=.2, kl_limit=None):
     order = list(range(len(rows)))
     random.shuffle(order)
     stats = {"loss": 0.0, "clip": 0.0, "kl": 0.0, "preview": 0.0, "labels": 0}
+    seen = 0
     model.eval()  # deterministic PPO ratios, gradients remain enabled
     # Microbatches bound peak VRAM even when one state has many legal targets.
     for start in range(0, len(order), batch_size):
         block = order[start:start + batch_size]
+        previous_kl = stats["kl"]
         optimizer.zero_grad(set_to_none=True)
         for offset in range(0, len(block), 64):
             indices = block[offset:offset + 64]
@@ -118,11 +125,11 @@ def update(model, optimizer, rows, advantages, catalog, device, batch_size, prev
             old_logp = torch.tensor([row["old_logp"] for row in group], device=device)
             target = torch.tensor([row["outcome"] for row in group], dtype=torch.float32, device=device)
             advantage = torch.tensor([advantages[index] for index in indices], dtype=torch.float32, device=device)
-            with torch.autocast(device_type="cuda", dtype=torch.bfloat16):
+            with torch.autocast(device_type="cuda", dtype=torch.bfloat16, enabled=torch.cuda.is_bf16_supported(including_emulation=False)):
                 (scores, value, _), actions, tokens = model(**features, return_tokens=True)
                 logp = torch.distributions.Categorical(logits=scores.float()).log_prob(chosen)
                 ratio = (logp - old_logp).exp()
-                clipped = ratio.clamp(0.8, 1.2)
+                clipped = ratio.clamp(1-clip, 1+clip)
                 policy_loss = -torch.minimum(ratio * advantage, clipped * advantage).mean()
                 value_loss = F.binary_cross_entropy_with_logits(value.float(), target)
                 entropy = torch.distributions.Categorical(logits=scores.float()).entropy().mean()
@@ -133,17 +140,25 @@ def update(model, optimizer, rows, advantages, catalog, device, batch_size, prev
             (loss * (len(group)/len(block))).backward()
             with torch.no_grad():
                 stats["loss"] += loss.item() * len(group)
-                stats["clip"] += ((ratio - 1).abs() > 0.2).float().sum().item()
+                stats["clip"] += ((ratio - 1).abs() > clip).float().sum().item()
                 stats["kl"] += (ratio - 1 - (logp - old_logp)).sum().item()
                 stats["preview"] += aux.item() * labels
                 stats["labels"] += labels
+                stats['entropy'] = stats.get('entropy', 0.) + entropy.item() * len(group)
+        seen += len(block)
+        if kl_limit and (stats['kl'] - previous_kl) / len(block) > kl_limit:
+            optimizer.zero_grad(set_to_none=True)
+            stats['stopped'] = True
+            break
         if bc_weight:
             bc = imitation(model)
             (bc_weight * bc).backward()
             stats['bc'] = stats.get('bc', 0.) + bc.item() * len(block) / len(rows)
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0, error_if_nonfinite=True)
         optimizer.step()
-    size = len(rows)
+    size = seen
+    stats["seen"] = seen
+    stats["entropy"] /= size
     stats["loss"] /= size
     stats["clip"] /= size
     stats["kl"] /= size
