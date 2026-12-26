@@ -1,0 +1,169 @@
+"""Read-only suggestions from a new player-view JSONL stream. No game input."""
+import argparse
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import json
+import os
+from pathlib import Path
+import subprocess
+import time
+
+from .bgi_launcher import GROUP, inspect_install, running
+from .gcg_candidates import Rules, model_row
+from .gcg_service import Board
+
+ADDRESS = ("127.0.0.1", 18763)
+WAIT = "等待新的玩家视角快照"
+
+
+def suggestion(row, engine, names):
+    import torch
+    meta = row["_capture_meta"]
+    # The opponent's dice count alone is the expected player view.
+    if meta.get("skipped_numbers") or set(meta.get("warnings", [])) - {"dice_opponent_count_only"}:
+        return "局势有缺失或规则警告，暂停建议"
+    actions = row["legal_actions"]
+    if not actions:
+        return "等待己方行动和可用候选"
+    with torch.inference_mode():
+        inputs = engine.policy.batch_inputs([row], engine.catalog)
+        scores = engine.policy(**{k: v.to(engine.device) for k, v in inputs.items()})[0][0][:len(actions)]
+        if not torch.isfinite(scores).all():
+            return "评分异常，暂停建议"
+        action = actions[scores.argmax().item()]
+    refs = {e["ref"]: str(e.get("card_id", "")) for e in row["entities"]}
+
+    def name(key):
+        return names.get(key, key).split(" ")[0]
+    key = (action.get("action_id") or "").split("/")[-1]
+    verb = action["verb"]
+    label = {"use_skill": "使用技能", "play_card": "打出", "switch": "切换",
+             "tune": "调和", "end_round": "结束回合"}.get(verb, verb)
+    if key:
+        label += " " + name(key)
+    if verb == "tune":
+        label += " " + name(refs.get(action.get("source"), "?")) + " " + str(action.get("element", ""))
+    for target in [action.get("target"), *action.get("extra_targets", [])]:
+        if target:
+            label += " → " + name(refs.get(target, target))
+    return f"第{meta['round']}回合 #{meta['seq']} 建议（候选不完整） {label}"
+
+
+class Reader:
+    def __init__(self, path, rules, engine, names):
+        self.path, self.rules, self.engine, self.names = path, rules, engine, names
+        self.board = None
+        self.identity, self.offset = self.position()
+        self.message = WAIT
+        self.updated = 0
+
+    def position(self):
+        try:
+            stat = self.path.stat()
+            return stat.st_ino, stat.st_size
+        except FileNotFoundError:
+            return None, 0
+
+    def poll(self):
+        identity, size = self.position()
+        if identity != self.identity or size < self.offset:
+            self.identity, self.offset, self.board, self.message = identity, 0, None, WAIT
+        if identity is None or size == self.offset:
+            if self.message != WAIT and time.monotonic() - self.updated > 20:
+                return "数据暂未更新，等待新消息"
+            return self.message
+        state = None
+        with self.path.open("rb") as stream:
+            stream.seek(self.offset)
+            for line in stream:
+                if not line.endswith(b"\n"):
+                    break
+                self.offset += len(line)
+                try:
+                    data = json.loads(line)
+                    if not isinstance(data, dict):
+                        raise ValueError("invalid record")
+                    if "duel" in data:
+                        self.board = Board()
+                    if self.board is not None:
+                        state = self.board.feed(data) or state
+                except (ValueError, KeyError, TypeError, IndexError, AttributeError):
+                    self.board = state = None
+                    self.message = WAIT
+        if state:
+            self.message = WAIT
+            self.updated = time.monotonic()
+            if state["winner"] is not None:
+                self.board = None
+                self.message = "本局结束"
+            else:
+                row = model_row(self.board, state, self.rules)
+                self.message = suggestion(row, self.engine, self.names)
+        return self.message
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        if self.path != "/advice" or self.headers.get("Host") != f"{ADDRESS[0]}:{ADDRESS[1]}":
+            self.send_error(404)
+            return
+        data = json.dumps(dict(message=self.server.message, decision_ready=False)).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+def launch_group(exe):
+    _, group, _, state, permission = inspect_install(exe.resolve())
+    if not group.exists() or state != "ready" or not permission:
+        print("建议组未就绪，仅运行本地服务")
+        return
+    if running():
+        print("BetterGI 已打开，请在调度器中启动独立建议组")
+        return
+    subprocess.Popen([str(exe.resolve()), "--startGroups", GROUP], cwd=exe.parent)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--source", type=Path, default=Path("runs/gcg-service/player-snapshots.jsonl"))
+    parser.add_argument("--bettergi", type=Path)
+    parser.add_argument("--checkpoint", type=Path)
+    args = parser.parse_args()
+    os.environ["GITCG_RULES"] = "v7.3.0"
+    from agents.inference import Inference
+    from .mcp_server import DEFAULT_CHECKPOINT
+    from nextgen.catalog import Catalog
+    checkpoint = args.checkpoint or DEFAULT_CHECKPOINT
+    with HTTPServer(ADDRESS, Handler) as server, Rules() as rules:
+        server.timeout = .25
+        server.message = WAIT
+        reader = Reader(args.source, rules, None, json.loads(Path("teacher/cards.json").read_bytes()))
+        reader.engine = Inference(checkpoint=checkpoint)
+        reader.engine.catalog = Catalog(rules="v7.3.0")
+        print(checkpoint, reader.engine.device, WAIT, "Ctrl+C 停止", flush=True)
+        if args.bettergi:
+            launch_group(args.bettergi)
+        while True:
+            try:
+                msg = reader.poll()
+            except Exception as exc:
+                reader.board = None
+                reader.message = WAIT
+                msg = "读取失败，等待下一局 " + type(exc).__name__
+            if msg != server.message:
+                server.message = msg
+                print(msg, flush=True)
+            server.handle_request()
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        pass

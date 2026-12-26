@@ -23,6 +23,7 @@ fn main() -> Result<()> {
     }).collect::<Result<HashMap<_, _>>>()?;
     let mut sniffer = GameSniffer::new().set_initial_keys(keys);
     let (mut commands_total, mut gcg_total, mut decoded_total) = (0usize, 0usize, 0usize);
+    let mut audit = gcg::SequenceAudit::default();
     let mut writer = std::io::BufWriter::new(fs::File::create(&output)?);
     for frame in frames {
         if let Some(GamePacket::Commands(commands)) = sniffer.receive_packet(frame) {
@@ -30,10 +31,9 @@ fn main() -> Result<()> {
                 commands_total += 1;
                 print_command(&command);
                 if command.direction != PacketDirection::Received { continue; }
-                if command.command_id != gcg::ASK_DUEL_RSP && command.command_id != gcg::MESSAGE_PACK_NOTIFY { continue; }
+                if !gcg::tracked(command.command_id) { continue; }
                 gcg_total += 1;
-                if !gcg::response_succeeded(&command.proto_data) { continue; }
-                if let Some(message) = gcg::decode_message(command.command_id, &command.proto_data) {
+                if let Some(message) = audit.receive(command.command_id, &command.proto_data) {
                     serde_json::to_writer(&mut writer, &message)?;
                     use std::io::Write;
                     writer.write_all(b"\n")?;

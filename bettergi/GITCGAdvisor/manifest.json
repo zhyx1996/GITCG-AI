@@ -1,0 +1,1 @@
+{"manifest_version":1,"name":"七圣召唤AI建议","version":"0.1","description":"只显示本机模型建议，不操作游戏","authors":[{"name":"GITCG-AI"}],"main":"main.js","http_allowed_urls":["http://127.0.0.1:18763/advice"]}

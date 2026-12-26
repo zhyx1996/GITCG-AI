@@ -4,12 +4,31 @@ enum GCGActionType { ACTION_NONE = 0; }
 enum GCGDiceSideType { DICE_INVALID = 0; DICE_CRYO = 1; DICE_HYDRO = 2; DICE_PYRO = 3; DICE_ELECTRO = 4; DICE_GEO = 5; DICE_DENDRO = 6; DICE_ANEMO = 7; DICE_OMNI = 8; }
 enum GCGReason { REASON_NONE = 0; }
 enum GCGPhaseType { PHASE_INVALID = 0; PHASE_START = 1; PHASE_DRAW = 2; PHASE_ON_STAGE = 3; PHASE_DICE = 4; PHASE_MAIN = 5; PHASE_END = 6; PHASE_DIE = 7; PHASE_FIN = 8; PHASE_PRE_MAIN = 9; PHASE_REROLL = 10; PHASE_REDRAW = 11; PHASE_DISCOVER = 12; }
+enum GCGClientPerformType {
+  GCG_CLIENT_PERFORM_TYPE_INVALID = 0; GCG_CLIENT_PERFORM_TYPE_CARD_EXCHANGE = 1;
+  GCG_CLIENT_PERFORM_TYPE_FIRST_HAND = 2; GCG_CLIENT_PERFORM_TYPE_REROLL = 3;
+  GCG_CLIENT_PERFORM_TYPE_PREFORM_COST_REVISE = 4; GCG_CLIENT_PERFORM_TYPE_REDRAW = 5;
+  GCG_CLIENT_PERFORM_TYPE_HISTORY = 6; GCG_PERFORM_BEFORE_HENSHIN = 7;
+}
+enum GCGZoneType {
+  GCG_ZONE_TYPE_INVALID = 0; GCG_ZONE_TYPE_DECK = 1; GCG_ZONE_TYPE_HAND = 2;
+  GCG_ZONE_TYPE_CHARACTER = 3; GCG_ZONE_TYPE_MODIFY = 4; GCG_ZONE_TYPE_SUMMON = 5;
+  GCG_ZONE_TYPE_ASSIST = 7; GCG_ZONE_TYPE_ONSTAGE = 8; GCG_ZONE_TYPE_RULE = 9;
+}
 enum GCGEndReason { END_NONE = 0; END_DIE = 1; }
 
 message Uint32Pair { uint32 key = 1; uint32 value = 2; }
 message GCGZone { repeated uint32 card_list = 6; }
 message GCGToken { uint32 value = 2; uint32 key = 1; }
+message PackSkillLimitsInfo { repeated PackLimitsInfo limits_list = 8; uint32 skill_id = 9; }
+message PackLimitsInfo { uint32 limit_value = 7; uint32 limit_type = 9; }
+message GCGCardSkillLimitsInfo { repeated PackSkillLimitsInfo skill_limits_list = 3; uint32 card_guid = 1; }
+message GCGMsgPVEIntention { repeated uint32 skill_id_list = 11; uint32 card_guid = 2; }
 message GCGCard {
+  repeated PackSkillLimitsInfo skill_limits_list = 4;
+  repeated uint32 HBODGCPAHHK = 12;
+  uint32 DBPMDOCMJHD = 5;
+  uint32 KLOPAMGPFGI = 7;
   repeated uint32 skill_id_list = 15;
   repeated uint32 tag_list = 1;
   repeated GCGToken token_list = 10;
@@ -24,8 +43,13 @@ message GCGMsgTokenChange { uint32 NJHMFHEFILJ = 12; GCGReason reason = 2; uint3
 message Discover { repeated uint32 guid_list = 9; bool is_can_refresh = 13; bool is_continue = 3; uint32 extra_info = 12; uint32 IMIMAKDGPAJ = 10; uint32 DJHBHDJJOCH = 15; }
 message GCGPhaseDetail { oneof detail { Discover discover = 1; } }
 message GCGMsgPhaseChange { repeated Uint32Pair allow_controller_list = 6; GCGPhaseDetail detail = 13; GCGPhaseType before_phase = 11; GCGPhaseType after_phase = 8; }
-message GCGMsgAddCards { repeated uint32 card_guid_list = 11; uint32 controller_id = 4; uint32 zone = 8; GCGReason reason = 14; uint32 pos = 12; }
-message GCGMsgRemoveCards { repeated uint32 card_guid_list = 7; GCGReason reason = 11; uint32 zone = 14; uint32 controller_id = 10; }
+message GCGMsgAddCards { repeated uint32 card_guid_list = 11; uint32 controller_id = 4; GCGZoneType zone = 8; GCGReason reason = 14; uint32 pos = 12; }
+message GCGMsgRemoveCards { repeated uint32 card_guid_list = 7; GCGReason reason = 11; GCGZoneType zone = 14; uint32 controller_id = 10; }
+message GCGMsgSelectOnStageByEffect { uint32 card_guid = 2; uint32 controller_id = 8; uint32 skill_id = 10; }
+message GCGMsgSkillLimitsChange { repeated GCGCardSkillLimitsInfo card_limits_change_list = 6; GCGReason reason = 13; uint32 controller_id = 12; }
+message GCGMsgPVEIntentionInfo { map<uint32, GCGMsgPVEIntention> intention_map = 9; }
+message GCGMsgPVEIntentionChange { repeated GCGMsgPVEIntention change_intention_list = 11; GCGIntentionChangeType change_type = 2; }
+enum GCGIntentionChangeType { GCG_INTENTION_CHANGE_TYPE_NONE = 0; GCG_INTENTION_CHANGE_TYPE_RM = 1; }
 message GCGMsgSelectOnStage { GCGReason reason = 9; uint32 controller_id = 5; uint32 card_guid = 12; }
 message GCGMsgDiceRoll { repeated GCGDiceSideType dice_side_list = 12; uint32 controller_id = 7; uint32 dice_num = 5; }
 message GCGMsgDiceReroll { repeated GCGDiceSideType dice_side_list = 8; repeated uint32 select_dice_index_list = 1; uint32 controller_id = 11; }
@@ -41,7 +65,7 @@ message GCGMsgAddDice {
   GCGReason reason = 13;
   int32 change_count = 11;
 }
-message GCGMsgMoveCard { repeated uint32 card_guid_list = 2; repeated uint32 fail_guid_list = 9; uint32 controller_id = 12; uint32 from_zone = 15; uint32 to_zone = 6; GCGReason reason = 3; }
+message GCGMsgMoveCard { repeated uint32 card_guid_list = 2; repeated uint32 fail_guid_list = 9; uint32 controller_id = 12; GCGZoneType GFEBHFLIMIC = 6; GCGZoneType JFGGELCFGAP = 15; GCGReason reason = 3; }
 message GCGMsgUseSkill { uint32 skill_id = 15; uint32 card_guid = 1; }
 message GCGMsgNewCard { GCGCard card = 12; }
 message GCGMsgUpdateController { repeated Uint32Pair allow_controller_list = 14; }
@@ -58,32 +82,53 @@ message GCGMsgModifyRemove {
   GCGReason reason = 8;
   uint32 controller_id = 7;
 }
-message GCGMsgUseSkillEnd { uint32 skill_id = 1; }
-message GCGMsgDuelDataChange { uint32 round = 1; }
-message GCGMsgClientPerform { uint32 perform_type = 1; }
+message GCGMsgUseSkillEnd { uint32 card_guid = 2; uint32 skill_id = 6; }
+message GCGMsgDuelDataChange { uint32 round = 9; }
+message GCGMsgClientPerform { repeated uint32 param_list = 15; GCGClientPerformType perform_type = 14; }
 message GCGMsgGameOver { uint32 win_controller_id = 3; GCGEndReason end_reason = 11; }
-message GCGMsgOpTimer { uint32 controller_id = 13; }
+message GCGMsgOpTimer { fixed64 time_stamp = 3; fixed64 begin_time = 14; uint32 controller_id = 13; GCGPhaseType phase = 15; }
 message GCGMsgWaitingListChange { uint32 cur_index = 4; uint32 controller_id = 1; }
 message GCGMsgCardUpdate { GCGCard card = 8; }
-message GCGMsgCostRevise {}
+message GCGPlayCardCostInfo { repeated Uint32Pair cost_list = 6; uint32 card_id = 12; uint32 card_guid = 11; uint32 BNHMEMAPAHP = 5; }
+message GCGSelectOnStageCostInfo { repeated Uint32Pair cost_list = 8; uint32 card_guid = 11; }
+message GCGCostReviseInfo {
+  repeated Uint32Pair reboot_dice_side_list = 7;
+  repeated uint32 EPDMPPHLFOG = 6;
+  repeated GCGPlayCardCostInfo play_card_cost_list = 5;
+  repeated GCGSelectOnStageCostInfo select_on_stage_cost_list = 15;
+  repeated uint32 PLNGCKGPHAD = 4;
+  repeated uint32 FAJPHFHNFII = 2;
+  repeated uint32 KDJGKILDADM = 14;
+  repeated OAAOAPJEEGF HNOBEIPKAIC = 1;
+  repeated uint32 FBKNLKEGPPD = 13;
+  repeated uint32 JNAKHOPOBMM = 10;
+  repeated PACAMMKMOJN PEKMJKKFDJP = 8;
+  bool is_can_attack = 3;
+}
+message OAAOAPJEEGF { repeated Uint32Pair cost_list = 7; uint32 skill_id = 10; }
+message PACAMMKMOJN { repeated Uint32Pair cost_list = 2; uint32 skill_id = 14; }
+message GCGMsgCostRevise { GCGCostReviseInfo cost_revise = 6; uint32 controller_id = 14; }
 message GCGMsgPhaseContinue {}
 message GCGMsgReactionBegin { uint32 card_guid = 4; uint32 skill_id = 15; }
 message GCGMsgReactionEnd { uint32 skill_id = 3; }
 message GCGMsgUseLegend { uint32 card_guid = 14; bool PNDDMELCMDD = 12; uint32 controller_id = 10; }
 message GCGMsgCardHenshin { GCGCard card = 2; }
-message GCGMsgZoneShuffle { uint32 controller_id = 1; }
-message GCGMsgTransferCardToOpponent { uint32 card_guid = 1; }
-message GCGMsgDiscoverEnd {}
-message GCGMsgBustCards { repeated uint32 card_guid_list = 1; }
+message GCGMsgZoneShuffle { GCGZoneType zone_type = 3; uint32 controller_id = 6; }
+message HNECBEAABML { repeated uint32 JENNLNIKLEK = 3; repeated uint32 ILFCIBLLNEO = 14; repeated uint32 OGMBCADHKKP = 6; uint32 controller_id = 15; }
+message GCGMsgTransferCardToOpponent { repeated HNECBEAABML IJFAJOJBCND = 14; GCGReason reason = 4; GCGZoneType zone_type = 11; }
+message GCGMsgDiscoverEnd { uint32 controller_id = 2; uint32 card_guid = 6; uint32 IMIMAKDGPAJ = 13; }
+message GCGMsgBustCards { repeated uint32 guid_list = 13; GCGReason reason = 9; uint32 controller_id = 3; }
 message GCGMsgChangeCharacterIndex { repeated uint32 new_character_index_list = 2; uint32 controller_id = 14; }
 message GCGMsgFieldUpdate { repeated GCGCard card_list = 7; map<uint32,GCGZone> modify_zone_map = 13; GCGZone DPDKMLHALOI = 4; GCGZone BMOKPICFFJK = 12; GCGZone EBCPLLCEDJB = 15; GCGZone EGFAAHDKNND = 11; GCGZone BENLPCKCKLL = 1; uint32 deck_card_num = 8; uint32 controller_id = 10; }
 message GCGMsgElementMasteryChange { uint32 controller_id = 14; uint32 value = 11; }
-message GCGMsgDiscoverRefreshCount { uint32 controller_id = 1; }
-message GCGMsgDiscoverRefresh { repeated uint32 guid_list = 11; uint32 controller_id = 4; }
+message GCGMsgDiscoverRefreshCount { uint32 refresh_count = 4; uint32 controller_id = 10; }
+message GCGMsgDiscoverRefresh { repeated uint32 guid_list = 11; uint32 controller_id = 4; uint32 refresh_count = 15; }
 message GCGMsgBreakUp { GCGCard card = 10; }
-message GCGMsgReplaceChar { uint32 old_guid = 12; uint32 new_guid = 7; }
-message GCGMsgAddAttachmentCard { uint32 controller_id = 6; uint32 card_id = 11; uint32 zone_type = 5; }
-message GCGMsgGlobalVariableChange {}
+message GCGMsgReplaceChar { uint32 LJKJOCIHNNC = 12; uint32 GMPHKFKCNHP = 7; }
+message GCGMsgAddAttachmentCard { uint32 controller_id = 6; uint32 card_id = 11; GCGZoneType zone_type = 5; }
+message KFHCKMICGCB { repeated uint32 value_list = 12; }
+message DOLKMCIAHCP { oneof value { uint32 uint_value = 3; KFHCKMICGCB uint_array = 12; } uint32 type = 6; uint32 id = 11; bool FODIEBAAPHC = 15; uint32 controller_id = 8; }
+message GCGMsgGlobalVariableChange { DOLKMCIAHCP AHHJMLCFDMH = 4; }
 
 message GCGMessage {
   oneof message {
@@ -97,6 +142,10 @@ message GCGMessage {
     GCGMsgPass pass = 7;
     GCGMsgCharDie char_die = 5;
     GCGMsgSkillResult skill_result = 6;
+    GCGMsgSelectOnStageByEffect select_on_stage_by_effect = 2044;
+    GCGMsgPVEIntentionInfo pve_intention_info = 2016;
+    GCGMsgPVEIntentionChange pve_intention_change = 382;
+    GCGMsgSkillLimitsChange skill_limits_change = 1828;
     GCGMsgNoDamageSkillResult no_damage_skill_result = 521;
     GCGMsgCostDice cost_dice = 9;
     GCGMsgAddDice add_dice = 12;
@@ -136,3 +185,7 @@ message GCGMessage {
 }
 message GCGMessagePack { repeated GCGMessage msg_list = 2; uint32 action_trans_id = 9; GCGActionType action_type = 3; uint32 controller_id = 10; }
 message GCGMessagePackNotify { repeated GCGMessagePack msg_pack_list = 8; uint32 server_seq = 7; }
+
+ // Only sequence metadata is needed for continuity checks.
+message GCGHeartBeatNotify { uint32 server_seq = 6; }
+message GCGChallengeUpdateNotify { uint32 server_seq = 15; }

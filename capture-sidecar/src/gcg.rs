@@ -7,6 +7,8 @@ use generated::cmd_gcg_live as pb;
 pub const ASK_DUEL_RSP: u16 = 21064;
 pub const MESSAGE_PACK_NOTIFY: u16 = 1527;
 const RETCODE: u32 = 3;
+/// Bump when a decoded message changes its public JSON semantics.
+pub const DECODER_REVISION: u32 = 3;
 
 fn unknown_value(value: UnknownValueRef<'_>) -> Value {
     match value {
@@ -28,6 +30,16 @@ fn insert_unknowns<T: Message>(message: &T, fields: &mut Map<String, Value>) {
     }
 }
 
+/// Preserve fields the fixed schema did not recognise. Length-delimited values
+/// stay hex because their type is unknown; no game meaning is inferred here.
+fn unknown_fields<T: Message>(message: &T) -> Value {
+    Value::Array(
+        message.special_fields().unknown_fields().iter()
+            .map(|(number, field)| json!({"number": number, "value": unknown_value(field)}))
+            .collect(),
+    )
+}
+
 fn enum_value<T: Enum>(value: &EnumOrUnknown<T>) -> Value {
     Value::from(value.value())
 }
@@ -44,7 +56,19 @@ fn gcg_card(card: &pb::GCGCard) -> Value {
     fields.insert("face_type".into(), Value::from(card.face_type));
     fields.insert("is_show".into(), Value::from(card.is_show));
     fields.insert("skill_id_list".into(), json!(card.skill_id_list));
+    fields.insert("skill_limits_list".into(), Value::Array(card.skill_limits_list.iter().map(|limit| {
+        let mut fields = Map::new();
+        fields.insert("skill_id".into(), Value::from(limit.skill_id));
+        fields.insert("limits_list".into(), Value::Array(limit.limits_list.iter().map(|v| {
+            json!({"limit_type": v.limit_type, "limit_value": v.limit_value})
+        }).collect()));
+        insert_unknowns(limit, &mut fields);
+        Value::Object(fields)
+    }).collect()));
     fields.insert("tag_list".into(), json!(card.tag_list));
+    fields.insert("HBODGCPAHHK".into(), json!(card.HBODGCPAHHK));
+    fields.insert("DBPMDOCMJHD".into(), Value::from(card.DBPMDOCMJHD));
+    fields.insert("KLOPAMGPFGI".into(), Value::from(card.KLOPAMGPFGI));
     fields.insert(
         "token_list".into(),
         Value::Array(card.token_list.iter().map(gcg_token).collect()),
@@ -144,6 +168,43 @@ fn gcg_duel(duel: &pb::GCGDuel) -> Value {
     Value::Object(fields)
 }
 
+pub const HEARTBEAT: u16 = 1904;
+pub const CHALLENGE: u16 = 8660;
+
+pub fn tracked(id: u16) -> bool {
+    matches!(id, ASK_DUEL_RSP | MESSAGE_PACK_NOTIFY | HEARTBEAT | CHALLENGE)
+}
+
+/// Auxiliary notifications never advance the board. Attach them to the
+/// following delta so all readers keep the original one-row-per-state format.
+#[derive(Default)]
+pub struct SequenceAudit(Vec<(u16, u32)>);
+
+impl SequenceAudit {
+    pub fn receive(&mut self, id: u16, bytes: &[u8]) -> Option<Value> {
+        let seq = match id {
+            HEARTBEAT => full::GCGHeartBeatNotify::parse_from_bytes(bytes).ok()?.server_seq,
+            CHALLENGE => full::GCGChallengeUpdateNotify::parse_from_bytes(bytes).ok()?.server_seq,
+            ASK_DUEL_RSP | MESSAGE_PACK_NOTIFY => {
+                if id == ASK_DUEL_RSP && !response_succeeded(bytes) {
+                    return None;
+                }
+                let mut row = decode_message(id, bytes)?;
+                if id == MESSAGE_PACK_NOTIFY && !self.0.is_empty() {
+                    row["preceding_notifications"] = json!(self.0);
+                }
+                self.0.clear();
+                return Some(row);
+            }
+            _ => return None,
+        };
+        if seq != 0 && self.0.len() < 1024 {
+            self.0.push((id, seq));
+        }
+        None
+    }
+}
+
 pub fn decode_message(command_id: u16, bytes: &[u8]) -> Option<Value> {
     match command_id {
         ASK_DUEL_RSP => {
@@ -161,6 +222,36 @@ pub fn decode_message(command_id: u16, bytes: &[u8]) -> Option<Value> {
 
 fn gcg_damage_detail(detail: &full::GCGDamageDetail) -> Value {
     json!({"skill_id": detail.skill_id, "card_guid": detail.card_guid})
+}
+
+fn cost_revise_json(info: &full::GCGCostReviseInfo) -> Value {
+    let pairs = |pairs: &[full::Uint32Pair]| pairs.iter().map(|v| json!({"key": v.key, "value": v.value})).collect::<Vec<_>>();
+    let skill_cost = |v: &full::OAAOAPJEEGF| json!({"skill_id": v.skill_id, "cost_list": pairs(&v.cost_list)});
+    let switch_cost = |v: &full::PACAMMKMOJN| json!({"skill_id": v.skill_id, "cost_list": pairs(&v.cost_list)});
+    json!({
+        "reboot_dice_side_list": pairs(&info.reboot_dice_side_list),
+        "play_card_cost_list": info.play_card_cost_list.iter().map(|v| json!({"card_id":v.card_id,"card_guid":v.card_guid,"cost_list":pairs(&v.cost_list),"BNHMEMAPAHP":v.BNHMEMAPAHP})).collect::<Vec<_>>(),
+        "select_on_stage_cost_list": info.select_on_stage_cost_list.iter().map(|v| json!({"card_guid":v.card_guid,"cost_list":pairs(&v.cost_list)})).collect::<Vec<_>>(),
+        "skill_costs": info.HNOBEIPKAIC.iter().map(skill_cost).collect::<Vec<_>>(),
+        "switch_costs": info.PEKMJKKFDJP.iter().map(switch_cost).collect::<Vec<_>>(),
+        "EPDMPPHLFOG": info.EPDMPPHLFOG,
+        "PLNGCKGPHAD": info.PLNGCKGPHAD,
+        "FAJPHFHNFII": info.FAJPHFHNFII,
+        "KDJGKILDADM": info.KDJGKILDADM,
+        "FBKNLKEGPPD": info.FBKNLKEGPPD,
+        "JNAKHOPOBMM": info.JNAKHOPOBMM,
+        "is_can_attack": info.is_can_attack
+    })
+}
+
+fn global_variable_json(v: &full::DOLKMCIAHCP) -> Value {
+    use full::dolkmciahcp::Value as V;
+    let value = match &v.value {
+        Some(V::UintValue(x)) => json!({"uint_value": x}),
+        Some(V::UintArray(x)) => json!({"uint_array": {"value_list": x.value_list}}),
+        None => Value::Null,
+    };
+    json!({"id": v.id, "type": v.type_, "controller_id": v.controller_id, "FODIEBAAPHC": v.FODIEBAAPHC, "value": value})
 }
 
 fn discover_json(discover: &full::Discover) -> Value {
@@ -183,14 +274,14 @@ fn decode_message_pack(bytes: &[u8]) -> Option<Value> {
         })
         .collect::<Vec<_>>();
     Some(
-        json!({"schema":"gcg-message-pack-v1", "server_seq": packet.server_seq, "msg_pack_list": packs}),
+        json!({"schema":"gcg-message-pack-v1", "decoder_revision":DECODER_REVISION, "server_seq": packet.server_seq, "msg_pack_list": packs}),
     )
 }
 
 fn message_json(message: &full::GCGMessage) -> Value {
     use full::gcgmessage::Message as M;
     let Some(ref value) = message.message else {
-        return json!({"type":"unknown"});
+        return json!({"type":"unknown", "unknown_fields": unknown_fields(message)});
     };
     match value {
         M::TokenChange(v) => {
@@ -201,16 +292,31 @@ fn message_json(message: &full::GCGMessage) -> Value {
                 use full::gcgphase_detail::Detail;
                 match d { Detail::Discover(discover) => json!({"discover":discover_json(discover)}) }
             });
-            json!({"type":"phase_change","before":enum_value(&v.before_phase),"after":enum_value(&v.after_phase),"allow_controller_list":uint32_pairs(&v.allow_controller_list),"detail":detail})
+            let before_wire = enum_value(&v.before_phase);
+            let after_wire = enum_value(&v.after_phase);
+            // In the captured 7.3 stream the two field values are swapped
+            // relative to their meanings: field 11 carries the destination
+            // phase and field 8 carries the source phase.  Keep the decoded
+            // wire values and publish the meanings confirmed by the capture.
+            json!({
+                "type":"phase_change",
+                "decoder_revision":DECODER_REVISION,
+                "before":after_wire,
+                "after":before_wire,
+                "before_wire":before_wire,
+                "after_wire":after_wire,
+                "allow_controller_list":uint32_pairs(&v.allow_controller_list),
+                "detail":detail
+            })
         }
         M::AddCards(v) => {
-            json!({"type":"add_cards","controller_id":v.controller_id,"zone":v.zone,"guids":v.card_guid_list})
+            json!({"type":"add_cards","controller_id":v.controller_id,"zone":enum_value(&v.zone),"guids":v.card_guid_list,"pos":v.pos,"reason":enum_value(&v.reason)})
         }
         M::RemoveCards(v) => {
-            json!({"type":"remove_cards","controller_id":v.controller_id,"zone":v.zone,"guids":v.card_guid_list})
+            json!({"type":"remove_cards","controller_id":v.controller_id,"zone":enum_value(&v.zone),"guids":v.card_guid_list,"reason":enum_value(&v.reason)})
         }
         M::SelectOnStage(v) => {
-            json!({"type":"select_on_stage","controller_id":v.controller_id,"card_guid":v.card_guid})
+            json!({"type":"select_on_stage","controller_id":v.controller_id,"card_guid":v.card_guid,"reason":enum_value(&v.reason)})
         }
         M::DiceRoll(v) => {
             json!({"type":"dice_roll","controller_id":v.controller_id,"dice_num":v.dice_num,"dice":v.dice_side_list.iter().map(enum_value).collect::<Vec<_>>()})
@@ -241,9 +347,20 @@ fn message_json(message: &full::GCGMessage) -> Value {
                 "dice_map":v.dice_map.iter().map(|(slot, face)| (slot.to_string(), enum_value(face))).collect::<Map<String, Value>>()
             })
         }
-        M::MoveCard(v) => {
-            json!({"type":"move_card","controller_id":v.controller_id,"guids":v.card_guid_list,"from":v.from_zone,"to":v.to_zone})
-        }
+        M::MoveCard(v) => json!({
+            "type":"move_card",
+            "decoder_revision":DECODER_REVISION,
+            "controller_id":v.controller_id,
+            "guids":v.card_guid_list,
+            "fail_guids":v.fail_guid_list,
+            // Field 15 is the destination and field 6 the source in the
+            // captured stream.  The generated names have those two reversed.
+            "from":enum_value(&v.GFEBHFLIMIC),
+            "to":enum_value(&v.JFGGELCFGAP),
+            "from_wire":enum_value(&v.JFGGELCFGAP),
+            "to_wire":enum_value(&v.GFEBHFLIMIC),
+            "reason":enum_value(&v.reason)
+        }),
         M::UseSkill(v) => json!({"type":"use_skill","skill_id":v.skill_id,"card_guid":v.card_guid}),
         M::NewCard(v) => json!({"type":"new_card","card":v.card.as_ref().map(gcg_card)}),
         M::UpdateController(v) => {
@@ -264,18 +381,18 @@ fn message_json(message: &full::GCGMessage) -> Value {
             "owner_card_guid":v.owner_card_guid,
             "reason":enum_value(&v.reason)
         }),
-        M::UseSkillEnd(v) => json!({"type":"use_skill_end","skill_id":v.skill_id}),
+        M::UseSkillEnd(v) => json!({"type":"use_skill_end","card_guid":v.card_guid,"skill_id":v.skill_id}),
         M::DuelDataChange(v) => json!({"type":"duel_data_change","round":v.round}),
-        M::ClientPerform(v) => json!({"type":"client_perform","perform_type":v.perform_type}),
+        M::ClientPerform(v) => json!({"type":"client_perform","perform_type":enum_value(&v.perform_type),"params":v.param_list}),
         M::GameOver(v) => {
             json!({"type":"game_over","winner":v.win_controller_id,"reason":enum_value(&v.end_reason)})
         }
-        M::OpTimer(v) => json!({"type":"op_timer","controller_id":v.controller_id}),
+        M::OpTimer(v) => json!({"type":"op_timer","controller_id":v.controller_id,"phase":enum_value(&v.phase),"begin_time":v.begin_time,"time_stamp":v.time_stamp}),
         M::WaitingListChange(v) => {
             json!({"type":"waiting_list_change","controller_id":v.controller_id,"index":v.cur_index})
         }
         M::CardUpdate(v) => json!({"type":"card_update","card":v.card.as_ref().map(gcg_card)}),
-        M::CostRevise(_) => json!({"type":"cost_revise"}),
+        M::CostRevise(v) => json!({"type":"cost_revise","controller_id":v.controller_id,"cost_revise":v.cost_revise.as_ref().map(cost_revise_json)}),
         M::PhaseContinue(_) => json!({"type":"phase_continue"}),
         M::ReactionBegin(v) => {
             json!({"type":"reaction_begin","card_guid":v.card_guid,"skill_id":v.skill_id})
@@ -283,10 +400,10 @@ fn message_json(message: &full::GCGMessage) -> Value {
         M::ReactionEnd(v) => json!({"type":"reaction_end","skill_id":v.skill_id}),
         M::UseLegend(v) => json!({"type":"use_legend","controller_id":v.controller_id,"card_guid":v.card_guid,"PNDDMELCMDD":v.PNDDMELCMDD}),
         M::CardHenshin(v) => json!({"type":"card_henshin","card":v.card.as_ref().map(gcg_card)}),
-        M::ZoneShuffle(v) => json!({"type":"zone_shuffle","controller_id":v.controller_id}),
-        M::TransferCardToOpponent(v) => json!({"type":"transfer_card","card_guid":v.card_guid}),
-        M::DiscoverEnd(_) => json!({"type":"discover_end"}),
-        M::BustCards(v) => json!({"type":"bust_cards","guids":v.card_guid_list}),
+        M::ZoneShuffle(v) => json!({"type":"zone_shuffle","controller_id":v.controller_id,"zone_type":enum_value(&v.zone_type)}),
+        M::TransferCardToOpponent(v) => json!({"type":"transfer_card","zone_type":enum_value(&v.zone_type),"reason":enum_value(&v.reason),"transfers":v.IJFAJOJBCND.iter().map(|entry| json!({"controller_id":entry.controller_id,"JENNLNIKLEK":entry.JENNLNIKLEK,"ILFCIBLLNEO":entry.ILFCIBLLNEO,"OGMBCADHKKP":entry.OGMBCADHKKP})).collect::<Vec<_>>()}),
+        M::DiscoverEnd(v) => json!({"type":"discover_end","controller_id":v.controller_id,"card_guid":v.card_guid,"IMIMAKDGPAJ":v.IMIMAKDGPAJ}),
+        M::BustCards(v) => json!({"type":"bust_cards","guids":v.guid_list,"reason":enum_value(&v.reason),"controller_id":v.controller_id}),
         M::ChangeCharacterIndex(v) => {
             json!({"type":"change_character_index","controller_id":v.controller_id,"indices":v.new_character_index_list})
         }
@@ -320,12 +437,16 @@ fn message_json(message: &full::GCGMessage) -> Value {
         }
         M::BreakUp(v) => json!({"type":"break_up","card":v.card.as_ref().map(gcg_card)}),
         M::ReplaceChar(v) => {
-            json!({"type":"replace_char","old_guid":v.old_guid,"new_guid":v.new_guid})
+            json!({"type":"replace_char","LJKJOCIHNNC":v.LJKJOCIHNNC,"GMPHKFKCNHP":v.GMPHKFKCNHP})
         }
         M::AddAttachmentCard(v) => {
-            json!({"type":"add_attachment_card","controller_id":v.controller_id,"card_id":v.card_id,"zone":v.zone_type})
+            json!({"type":"add_attachment_card","controller_id":v.controller_id,"card_id":v.card_id,"zone":enum_value(&v.zone_type)})
         }
-        M::GlobalVariableChange(_) => json!({"type":"global_variable_change"}),
+        M::GlobalVariableChange(v) => json!({"type":"global_variable_change","value":v.AHHJMLCFDMH.as_ref().map(global_variable_json)}),
+        M::SelectOnStageByEffect(v) => json!({"type":"select_on_stage_by_effect","controller_id":v.controller_id,"card_guid":v.card_guid,"skill_id":v.skill_id}),
+        M::PveIntentionInfo(v) => json!({"type":"pve_intention_info","intention_map":v.intention_map.iter().map(|(guid, i)| (guid.to_string(), json!({"card_guid":i.card_guid,"skill_id_list":i.skill_id_list}))).collect::<Map<String, Value>>()}),
+        M::PveIntentionChange(v) => json!({"type":"pve_intention_change","change_type":enum_value(&v.change_type),"change_intention_list":v.change_intention_list.iter().map(|i| json!({"card_guid":i.card_guid,"skill_id_list":i.skill_id_list})).collect::<Vec<_>>()}),
+        M::SkillLimitsChange(v) => json!({"type":"skill_limits_change","controller_id":v.controller_id,"reason":enum_value(&v.reason),"card_limits_change_list":v.card_limits_change_list.iter().map(|entry| json!({"card_guid":entry.card_guid,"skill_limits_list":entry.skill_limits_list.iter().map(|limit| json!({"skill_id":limit.skill_id,"limits_list":limit.limits_list.iter().map(|v| json!({"limit_type":v.limit_type,"limit_value":v.limit_value})).collect::<Vec<_>>()})).collect::<Vec<_>>()})).collect::<Vec<_>>()}),
     }
 }
 
@@ -418,6 +539,18 @@ mod tests {
         GCGAskDuelRsp, GCGCard, GCGDiceSideType, GCGDuel, GCGPhase, GCGPhaseType, GCGPlayerField,
         GCGZone,
     };
+
+    #[test]
+    fn sequence_only_notifications() {
+        let mut audit = SequenceAudit::default();
+        assert!(audit.receive(HEARTBEAT, &[48, 42]).is_none());
+        assert!(audit.receive(CHALLENGE, &[122, 0]).is_none());
+        assert!(audit.receive(CHALLENGE, &[120, 43]).is_none());
+        let row = audit.receive(MESSAGE_PACK_NOTIFY, &[56, 44]).unwrap();
+        assert_eq!(row["preceding_notifications"], json!([[1904,42],[8660,43]]));
+        assert!(audit.receive(MESSAGE_PACK_NOTIFY, &[56, 45]).unwrap()
+            .get("preceding_notifications").is_none());
+    }
 
     fn zone(cards: &[u32]) -> GCGZone {
         GCGZone { card_list: cards.to_vec(), ..Default::default() }

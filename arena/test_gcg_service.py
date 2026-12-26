@@ -132,6 +132,53 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(next(x['value'] for x in b.cards[11]['token_list'] if x['key'] == 1), 7)
         self.assertNotIn('partial_token_change', out['warnings'])
 
+    def test_zero_energy_remains_explicit_in_visible_character(self):
+        b = Board()
+        start = duel(1)
+        start['duel']['server_seq'] = 1
+        b.feed(start)
+        out = b.feed(dict(server_seq=2, msg_pack_list=[dict(messages=[
+            dict(type='token_change', card_guid=11, token_type=4,
+                 before_raw=2, after_raw=0),
+        ])]))
+        self.assertIn(dict(key=4, value=0), b.cards[11]['token_list'])
+        character = next(item for item in out['visible']['self']
+                         if item['kind'] == 'character' and item.get('card_id') == 1101)
+        self.assertEqual(character['features']['energy'], 0)
+        self.assertNotIn('token_before_mismatch', out['warnings'])
+
+    def test_effect_switch_updates_active_and_records_triggering_skill(self):
+        b = Board()
+        start = duel(1)
+        start['duel']['server_seq'] = 1
+        b.feed(start)
+        out = b.feed(dict(server_seq=2, msg_pack_list=[dict(controller_id=1, messages=[
+            dict(type='select_on_stage_by_effect', controller_id=1,
+                 card_guid=12, skill_id=1140311),
+        ])]))
+        self.assertEqual(b.fields[1]['on_stage_character_guid'], 12)
+        self.assertEqual(b.action_history[-1], dict(
+            type='select_on_stage_by_effect', controller_id=1, card_guid=12,
+            skill_id=1140311, previous_card_guid=11))
+        active = [item['card_id'] for item in out['visible']['self']
+                  if item['kind'] == 'character' and item['features']['active']]
+        self.assertEqual(active, [1102])
+        self.assertNotIn('unsupported_select_on_stage_by_effect', out['warnings'])
+        self.assertNotIn('invalid_effect_switch', out['warnings'])
+
+    def test_effect_switch_rejects_non_character_card(self):
+        b = Board()
+        start = duel(1)
+        start['duel']['server_seq'] = 1
+        b.feed(start)
+        out = b.feed(dict(server_seq=2, msg_pack_list=[dict(messages=[
+            dict(type='select_on_stage_by_effect', controller_id=1,
+                 card_guid=13, skill_id=1140311),
+        ])]))
+        self.assertEqual(b.fields[1]['on_stage_character_guid'], 11)
+        self.assertTrue(b.action_history == [])
+        self.assertIn('invalid_effect_switch', out['warnings'])
+
     def test_field_update_populates_semantic_zone_aliases(self):
         b = Board()
         start = duel(1)

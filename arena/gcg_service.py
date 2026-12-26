@@ -368,8 +368,10 @@ class Board:
                 self.flags.add('token_before_mismatch')
             tokens[:] = [x for x in tokens if x['key'] != k]
             after = m.get('after_raw')
-            if after != 0 or k == 1:
-                tokens.append(dict(key=k, value=after))
+            # A zero is an explicit exported value, not an absent token.
+            # Characters, for example, keep energy and special-energy gauges
+            # at zero; deleting them makes the model input lose the field.
+            tokens.append(dict(key=k, value=after))
             return
         if t == 'phase_change':
             # Wire conversion in the sidecar already exposes logical phase
@@ -422,6 +424,25 @@ class Board:
                 # Some captured notifications use the actor's seat instead of
                 # the selected card's owner.
                 self.fields[owner]['on_stage_character_guid'] = guid
+            return
+        if t == 'select_on_stage_by_effect':
+            # An effect (for example a talent skill) can switch the active
+            # character. The selected card belongs to the controller's
+            # character zone; this is not an ordinary paid Switch action.
+            guid = m.get('card_guid')
+            card = self.cards.get(guid)
+            owner = m.get('controller_id')
+            field = self.fields.get(owner)
+            if (not isinstance(card, dict) or field is None
+                    or card.get('controller_id') != owner
+                    or guid not in field.get('character_zone', {}).get('card_list', [])):
+                self.flags.add('invalid_effect_switch')
+                return
+            previous = field.get('on_stage_character_guid')
+            field['on_stage_character_guid'] = guid
+            self._log_action('select_on_stage_by_effect', controller_id=owner,
+                             card_guid=guid, skill_id=m.get('skill_id'),
+                             previous_card_guid=previous)
             return
         if t == 'pass':
             f = self.fields.get(seat)

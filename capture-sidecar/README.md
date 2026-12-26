@@ -20,6 +20,10 @@ cargo build --manifest-path capture-sidecar/Cargo.toml --release
 
 采集器必须先于游戏登录启动，并需要管理员权限访问 pktmon。它把状态原子写入同一目录的 `capture-status.json`，将玩家收到的已解码消息追加到 `player-snapshots.jsonl`。修改游戏或启动器可能触发重新登录，采集器必须在那之前运行。正常停止使用 Ctrl+C 或由 Python 服务创建 `STOP` 文件，让 pktmon 释放监听资源。
 
+每次启动还会在同一目录创建独立的 `raw-<unix时间>-<进程号>.pcap`。原始 UDP 22101/22102 抓包帧在交给握手和七圣解码器之前直接写入该文件，并在每个完整的 Ethernet 帧后刷新。因而即使登录握手、会话密钥交换或上层协议解码失败，已经收到的网络帧仍可供 `pcap-replay` 离线分析，不必仅为了保留样本重新登录。状态文件的 `raw_pcap`、`raw_packets` 和 `raw_skipped` 会标明本次文件位置及写入数量。`raw_skipped` 是非 Ethernet 封装或当前无法写入统一 Ethernet PCAP 的包，不表示上层解码失败。
+
+原始 PCAP 只保存在本机 `runs/` 忽略目录中，可能包含账号标识或会话内容。不要提交、上传或公开分享；需要排错时先在本地使用同版本固定密钥材料离线重放，再只导出已经确认可公开的最小字段。
+
 ## Python 后台服务
 
 先用管理员 PowerShell 启动一次后台服务。之后它会在隐藏窗口运行采集器、状态 reducer 和模型输入投影，不需要保持 PowerShell 窗口打开：

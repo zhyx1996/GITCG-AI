@@ -5,6 +5,10 @@ message GCGAskDuelRsp {
   GCGDuel duel = 10;
 }
 
+message GCGWaitingCharacter { uint32 cond_count = 10; uint32 card_id = 11; }
+message GCGSkillLimitsInfo { repeated GCGLimitsInfo limits_list = 8; uint32 skill_id = 9; }
+message GCGLimitsInfo { uint32 limit_value = 7; uint32 limit_type = 9; }
+message GCGCardSkillLimitsInfo { repeated GCGSkillLimitsInfo skill_limits_list = 3; uint32 card_guid = 1; }
 message GCGDuel {
   repeated GCGPlayerField field_list = 1;
   repeated GCGPVEIntention intention_list = 11;
@@ -15,9 +19,15 @@ message GCGDuel {
   uint32 round = 6;
   uint32 server_seq = 10;
   uint32 controller_id = 14;
+  uint32 AAMMKBIAELI = 9;
+  uint32 CPCIIDEBDGN = 820;
+  bool PNDDMELCMDD = 1656;
+  uint32 refresh_count = 1361;
+  uint32 KMHFDMMJDMK = 1872;
 }
 
 message GCGPlayerField {
+  repeated GCGWaitingCharacter waiting_list = 11;
   map<uint32, GCGZone> modify_zone_map = 8;
   repeated GCGDiceSideType dice_side_list = 2;
   GCGZone BENLPCKCKLL = 5;
@@ -43,6 +53,10 @@ message GCGPVEIntention {
 }
 
 message GCGCard {
+  repeated GCGSkillLimitsInfo skill_limits_list = 4;
+  repeated uint32 HBODGCPAHHK = 12;
+  uint32 DBPMDOCMJHD = 5;
+  uint32 KLOPAMGPFGI = 7;
   repeated uint32 skill_id_list = 15;
   repeated uint32 tag_list = 1;
   repeated GCGToken token_list = 10;
@@ -59,7 +73,7 @@ message GCGToken {
 }
 
 message GCGPhase {
-  map<uint32, uint32> allow_controller_map = 15;
+  map<uint32, uint32> allow_controller_map = 14;
   GCGPhaseType phase_type = 4;
 }
 
