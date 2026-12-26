@@ -100,6 +100,11 @@ class PreviewFeedback(nn.Module):
 def supervised(policy, head, inputs, rows):
     """Return unchanged policy outputs, auxiliary loss and number of labeled moves."""
     outputs, actions, tokens = policy(**inputs, return_tokens=True)
+    return token_loss(outputs, actions, tokens, head, inputs, rows)
+
+
+def token_loss(outputs, actions, tokens, head, inputs, rows):
+    """Compute auxiliary labels without repeating the policy forward."""
     keep = inputs["act_keep"]
     expected = [len(row["legal_actions"]) for row in rows]
     if keep.sum(1).tolist() != expected:

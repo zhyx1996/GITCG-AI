@@ -50,6 +50,7 @@ def link(src, dst):
 
 FOURTH = False
 FIFTH = False
+SPECIAL = None
 
 
 def curriculum(arena, rng):
@@ -76,6 +77,8 @@ def schedule(n, arena):
         job = collect.schedule_job(idx, label, rng, arena)
         if FOURTH:
             job['decks'][0] = learners[i]
+        if SPECIAL:
+            job['decks'][0] = dict(SPECIAL)
         if FIFTH and label == 'expert':
             job['decks'][1] = dict(DECKS[rivals.pop()])
         job.update(seed=SEED + idx, learner=str(weights(n)))
@@ -132,7 +135,11 @@ def assess(pool, arena, n, final=False):
         return data['summary']
     jobs = evaluation_jobs(arena, str(weights(n)), 1, 100 if final else 12,
                            True, base=FINAL if final else STAGE)
-    if FIFTH and final:
+    if SPECIAL:
+        # Only the learner uses this community deck. The expert has no mirror script.
+        jobs = [(seed, opp, seat, dict(SPECIAL), rival, cp)
+                for seed, opp, seat, _, rival, cp in jobs if opp != 'expert-mirror']
+    elif FIFTH and final:
         jobs = [j for j in jobs if j[1]!='expert-mirror']
         jobs.extend(evaluation_jobs(arena,str(weights(n)),20,0,True,base=FINAL))
     cache = folder/f'{n:02}-{sha}.partial'
@@ -164,7 +171,16 @@ def assess(pool, arena, n, final=False):
         if not pending:
             break
     rows.sort(key=lambda r:(r['opponent'],r['seed'],r['seat']))
-    summary = summarize(rows)
+    if SPECIAL:
+        summary = {}
+        for kind in ('expert', 'dstcg', 'rule'):
+            group = [r for r in rows if r['opponent'] == kind]
+            wins = sum(r['won'] for r in group)
+            summary[kind] = dict(wins=wins, games=len(group), win_rate=wins/len(group))
+        summary['score'] = sum(summary[k]['win_rate']*w for k,w in
+                               [('expert', .70), ('dstcg', .20), ('rule', .10)])
+    else:
+        summary = summarize(rows)
     write_json(path,dict(sha=sha,summary=summary,rows=rows))
     print(folder.name,n,summary,flush=True)
     return summary
@@ -231,7 +247,7 @@ def run(pool, third=False):
         if FOURTH and time.time() > float(os.getenv('V2_END','inf')):
             print('session budget reached, saved through',len(metrics),flush=True)
             return
-        if n%4 == 0:
+        if n % (2 if SPECIAL else 4) == 0:
             result = assess(pool, arena, n)
             if n == 0:
                 initial_score = result['score']
@@ -305,6 +321,7 @@ if __name__ == '__main__':
     group.add_argument('--round3', action='store_true')
     group.add_argument('--round4', action='store_true')
     group.add_argument('--round5', action='store_true')
+    group.add_argument('--kaveh', action='store_true')
     args = parser.parse_args()
     sixth = not legacy
     if args.round3:
@@ -334,6 +351,12 @@ if __name__ == '__main__':
         START = Path("runs/v2-online-05/last.pt")
         HISTORY = (*HISTORY, str(START))
         SEED, STAGE, FINAL = 96432100, 96632100, 96932100
+        if args.kaveh:
+            from agents.adapters import SELECTABLE_DECKS
+            SPECIAL = SELECTABLE_DECKS['kaveh']
+            ROOT = Path('runs/v2-kaveh-01')
+            ROUNDS = 16
+            SEED, STAGE, FINAL = 106432100, 106632100, 106932100
         from .catalog import CACHE73, ASSETS
         from .ledger import skill_effects
         from arena.match import RULES
@@ -343,6 +366,8 @@ if __name__ == '__main__':
         stamp = ROOT/"environment.json"
         env = dict(rules=RULES, start=digest(START), cards=digest(CACHE73),
                    definitions=digest(ASSETS/"piovium-7.3.tar.gz"))
+        if SPECIAL:
+            env.update(deck=SPECIAL, rounds=ROUNDS, seed=SEED)
         if stamp.exists() and json.loads(stamp.read_bytes()) != env:
             raise RuntimeError("training environment changed")
         ROOT.mkdir(parents=True,exist_ok=True)

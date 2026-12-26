@@ -9,8 +9,9 @@ from .mcp_server import DEFAULT_CHECKPOINT
 
 
 class ConfigurationTest(unittest.TestCase):
-    def test_default_transformer_is_online05_start(self):
-        self.assertEqual(DEFAULT_CHECKPOINT, Path("runs/v2-online-04/last.pt"))
+    def test_default_transformer_prefers_online05(self):
+        latest = Path("runs/v2-online-05/last.pt")
+        self.assertEqual(DEFAULT_CHECKPOINT, latest if latest.exists() else Path("runs/v2-online-04/last.pt"))
 
 
 @unittest.skipUnless(find_spec("mcp"), "optional MCP SDK")

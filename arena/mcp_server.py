@@ -1,5 +1,9 @@
 """One local Piovium seat per MCP stdio process."""
 import argparse
+import os
+
+if __name__ == "__main__":
+    os.environ.setdefault("GITCG_RULES", "v7.3.0")
 import atexit
 import json
 from hashlib import sha256
@@ -15,14 +19,14 @@ from gitcg import thread_cleanup, thread_initialize
 from mcp.server.fastmcp import FastMCP
 from pydantic import Field, StrictInt
 
-from agents.adapters import DECKS
+from agents.adapters import DECKS as SCRIPT_DECKS, SELECTABLE_DECKS as DECKS
 from teacher.rules import RULES, TERMS
 from teacher.view import RULES_HINT, compact, load_cards, messages
 from .match import match
 
-# Fixed starting weights for Online-05. Do not follow a moving last.pt while a
-# Kaggle run or an MCP game is using them.
-DEFAULT_CHECKPOINT = Path("runs/v2-online-04/last.pt")
+# Online-05 is promoted atomically only after local checkpoint validation.
+ONLINE05 = Path("runs/v2-online-05/last.pt")
+DEFAULT_CHECKPOINT = ONLINE05 if ONLINE05.is_file() else Path("runs/v2-online-04/last.pt")
 
 
 class GameSeat:
@@ -126,6 +130,7 @@ def create_server(checkpoint=None, output=Path("runs/mcp")):
     server = FastMCP("Piovium", log_level="WARNING",
                      instructions="先查 rules 和 decks。只控制自己的座位，逐步调用 play，直到 finished。")
     cards = load_cards()
+    cards.setdefault("321043", '伊比尼伯龙之眼 support 6*Aligned 此卡牌进入手牌时：治疗我方受伤最多的角色1点。 我方宣布结束时：如果此牌在手牌中，则随机将其置于我方牌组中。 入场与结束阶段时：赋予我方随机4张手牌费用降低。')
     lock = Lock()
     game = None
 
@@ -164,7 +169,7 @@ def create_server(checkpoint=None, output=Path("runs/mcp")):
         concise 仅列卡名，详情用 definitions 查。"""
         nonlocal game
         rival = opponent_deck or deck
-        if deck not in DECKS or rival not in DECKS or (opponent == "expert" and rival == "bench"):
+        if deck not in DECKS or rival not in DECKS or (opponent == "expert" and rival not in (SCRIPT_DECKS.keys() - {"bench"})):
             raise ValueError("unsupported deck")
         if opponent == "transformer" and checkpoint is None:
             raise ValueError("server needs --checkpoint")

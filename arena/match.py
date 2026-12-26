@@ -1,5 +1,9 @@
 """Offline arena. All agents receive only the acting seat's encoded view."""
 import argparse
+import os
+
+if __name__ == "__main__":
+    os.environ.setdefault("GITCG_RULES", "v7.3.0")
 from collections import Counter
 from contextlib import ExitStack
 from pathlib import Path
@@ -13,7 +17,7 @@ from bridge import entities_for
 from teacher.collect import Seat, Run, arguments, rule
 from teacher.client import Chat
 from teacher.view import compact
-from agents.adapters import DECKS, Script, board, desc, key, EL
+from agents.adapters import DECKS, SELECTABLE_DECKS, Script, board, desc, key, EL
 from agents.bettergi_catalog import load_strategies
 from agents.bettergi_runtime import BetterGIStrategyBot, CHARACTER_IDS, ALIASES
 from agents.bench import Bench
@@ -278,7 +282,7 @@ def main():
     p=argparse.ArgumentParser()
     for i in (1,2):
         p.add_argument('--p'+str(i),choices=KINDS,default='expert' if i==1 else 'bench')
-        p.add_argument('--deck'+str(i),choices=DECKS)
+        p.add_argument('--deck'+str(i),choices=SELECTABLE_DECKS)
         p.add_argument('--strategy'+str(i),choices=load_strategies())
     p.add_argument('--seed',type=int,default=1731)
     p.add_argument('--checkpoint',type=Path)
@@ -302,7 +306,7 @@ def main():
         shell['id']=f'bettergi:{name}'
         shell['characters']=ids
         return shell
-    decks=[strategy_deck(strategy_ids[i]) if n=='bettergi' else DECKS[k] if k else DECKS['bench'] if n=='bench' else DECKS['raiden'] if n=='expert' else sampled[i]
+    decks=[strategy_deck(strategy_ids[i]) if n=='bettergi' else SELECTABLE_DECKS[k] if k else DECKS['bench'] if n=='bench' else DECKS['raiden'] if n=='expert' else sampled[i]
            for i,(n,k) in enumerate(zip(names,[a.deck1,a.deck2]))]
     out=a.out/uuid4().hex[:10]
     print(out)

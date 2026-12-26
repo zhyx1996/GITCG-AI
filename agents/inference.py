@@ -35,7 +35,11 @@ def _load_policy(checkpoint, device, seed):
         torch.random.default_generator.manual_seed(seed)
         if state is not None and 'ledger_flags.weight' in state:
             from nextgen.ledger_policy import LedgerPolicy
-            policy = LedgerPolicy()
+            if 'dynamics.score.weight' in state:
+                from nextgen.v3 import V3Policy
+                policy = V3Policy()
+            else:
+                policy = LedgerPolicy()
             policy.load_state_dict(state)
         else:
             policy = Policy()
