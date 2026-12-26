@@ -9,6 +9,27 @@ from arena.test_protocol_input import duel
 
 
 class GcgModelInputTest(unittest.TestCase):
+    def test_generated_cards_and_deck_count(self):
+        b = Board()
+        b.feed(duel(1))
+
+        def feed(seq, *updates):
+            state = b.feed(dict(server_seq=seq, msg_pack_list=[dict(messages=updates)]))
+            row = board_state_to_row(state)
+            self.assertFalse(row['card_ledger']['known'][0])
+            self.assertEqual(row['card_ledger']['cards'], [])
+            return next(e['features']['deck_count'] for e in row['entities']
+                        if e['side'] == 'self' and e['kind'] == 'team')
+
+        for guid in (31, 32):
+            b.cards[guid] = dict(guid=guid, id=322004, controller_id=1,
+                                 is_show=True, token_list=[])
+        add = dict(type='add_cards', controller_id=1, zone=1, guids=[31, 32])
+        draw = {'type': 'move_card', 'controller_id': 1, 'from': 1, 'to': 2, 'guids': [31]}
+        self.assertEqual(feed(1, add, draw), 26)
+        self.assertEqual(feed(2, dict(add, type='remove_cards', guids=[32])), 25)
+        self.assertEqual(feed(3, {**draw, 'from': 2, 'to': 1}), 26)
+
     def test_discover_maps_to_choice(self):
         raw = duel(1)
         raw['duel']['phase']['phase_type'] = 12

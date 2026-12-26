@@ -8,6 +8,29 @@ from arena.test_protocol_input import duel
 
 
 class ServiceTest(unittest.TestCase):
+    def test_end_phase_defeat_not_carried_into_next_round(self):
+        b = Board()
+        b.feed(duel(1))
+        messages = [dict(type='token_change',card_guid=11,token_type=1,before_raw=9,after_raw=0),
+                    dict(type='duel_data_change',round=4)]
+        state = b.feed(dict(server_seq=1,msg_pack_list=[dict(messages=messages)]))
+        self.assertEqual(state['defeated_this_round'], [False,False])
+
+    def test_public_fast_switch_consumption_and_refresh(self):
+        b = Board()
+        b.feed(duel(1))
+        b.cards[11]['id'] = 1203
+        b.cards[40] = dict(id=116041)
+        b.fields[1]['summon_zone']['card_list'] = [40]
+        b.observe_switch()
+        self.assertEqual(b.spent_switch,{11})
+        b.observe_switch()
+        self.assertEqual(b.spent_switch,{11,40})
+        b.observe_skill(16042)
+        self.assertEqual(b.spent_switch,{11})
+        b.apply(b.raw['duel'],dict(type='duel_data_change',round=4))
+        self.assertFalse(b.spent_switch)
+
     def test_round_defeat_and_zero_hp(self):
         b = Board()
         b.feed(duel(1))

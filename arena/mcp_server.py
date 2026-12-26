@@ -20,7 +20,9 @@ from teacher.rules import RULES, TERMS
 from teacher.view import RULES_HINT, compact, load_cards, messages
 from .match import match
 
-DEFAULT_CHECKPOINT = Path("runs/v2-online-02/last.pt")
+# Fixed starting weights for Online-05. Do not follow a moving last.pt while a
+# Kaggle run or an MCP game is using them.
+DEFAULT_CHECKPOINT = Path("runs/v2-online-04/last.pt")
 
 
 class GameSeat:

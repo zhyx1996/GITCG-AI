@@ -6,6 +6,25 @@ import arena.gcg_benchmark as benchmark
 
 
 class BenchmarkReportTest(unittest.TestCase):
+    def test_native_payment_and_speed(self):
+        from collections import Counter
+        from arena.gcg_candidates import payment
+        dice = ['anemo','omni','geo']
+        f, _ = payment([dict(key=17,value=2)],dice,0)
+        action = dict(features=dict(f,fast=0))
+        check = dict(fast=False,dice=2,costs=[[5,2]])
+        self.assertEqual(list(benchmark.check_features(action,check,Counter(dice))),[])
+        action['features'].update(fast=1,payment_anemo=0,payment_geo=1)
+        self.assertEqual(list(benchmark.check_features(action,check,Counter(dice))),['speed','payment'])
+
+    def test_deck_fixture_and_truncated_end(self):
+        f=json.loads(self.fake_fixture(expected=[['declareEnd',None,[],None]]))
+        f.update(initial=[332005,332005],final_step=False)
+        m,r=self.fake_rules(benchmark,dict(verb='end_round'))
+        with m,r:
+            report=benchmark.evaluate([json.dumps(f)])
+        self.assertEqual(report['coverage']['incomplete_games'],[0])
+
     def test_action_key_and_payment_independence(self):
         row=dict(verb='use_skill',action_id='skill/22011',source='self/character/0',target='opponent/character/0',features=dict(dice_cost=3,payment_cryo=3),element='cryo')
         other=dict(row,features=dict(dice_cost=3,payment_omni=1,payment_cryo=2))

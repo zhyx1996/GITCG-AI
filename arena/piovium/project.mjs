@@ -69,6 +69,7 @@ async function project(row) {
       if (f.active) p.activeCharacterId = c.id;
       c.entryStatus = EntryStatus.Settled;
       const v = c.variables;
+      if (e.card_id === 1203 && row.spentSwitch?.includes(e.ref)) v.usagePerRound1 = 0;
       const aura = Object.entries(Aura).filter(([key])=> f["aura_"+key.toLowerCase()]).map(([,n])=>n);
       Object.assign(v,{health:f.hp,alive:+!!f.alive,energy:f.energy ?? 0,
         maxHealth:f.max_hp ?? v.maxHealth,maxEnergy:f.max_energy ?? v.maxEnergy,
@@ -88,6 +89,7 @@ async function project(row) {
         continue;
       }
       const variables = Object.fromEntries(Object.entries(def.varConfigs).map(([k,v])=>[k,v.initialValue]));
+      if (row.spentSwitch?.includes(e.ref) && "usagePerRound" in variables) variables.usagePerRound = 0;
       if ("usage" in variables) variables.usage = e.features.uses ?? e.features.shield ?? variables.usage;
       for (const r of row.resources) {
         if (r.owner === e.ref && Object.hasOwn(variables,r.name)) variables[r.name] = r.value;

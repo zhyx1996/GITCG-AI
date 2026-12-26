@@ -20,6 +20,33 @@ def key(a):
     return kind, source, targets, FACES.index(a['element'])+1 if kind=='elementalTuning' else None
 
 
+def check_features(action, check, available):
+    """Independent native cost comparison. Accept any legal dice selection."""
+    f = action['features']
+    req = Counter()
+    for kind, n in check['costs']:
+        req[kind] += n
+    if f['fast'] != check['fast']:
+        yield 'speed'
+    if (f['energy_cost'], action.get('special_energy_cost', 0), f['same_cost'],
+        f['any_cost'], f['elemental_cost']) != (req[9], req[11], req[8], req[0],
+                                                 sum(req[i] for i in range(1,8))):
+        yield 'cost'
+    paid = Counter({face:f['payment_'+face] for face in FACES})
+    if (sum(paid.values()) != check['dice'] or f['payment_count'] != check['dice']
+            or f['dice_cost'] != check['dice'] or paid-available or any(n<0 for n in paid.values())):
+        yield 'payment'
+        return
+    fixed = Counter({face:req[i] for i,face in enumerate(
+        ('cryo','hydro','pyro','electro','anemo','geo','dendro'),1)})
+    for face in FACES[:-1]:
+        need = fixed.copy()
+        need[face] += req[8]
+        if sum((need-paid).values()) <= paid['omni']:
+            return
+    yield 'payment'
+
+
 def evaluate(lines, expected_starts=None, expected_shards=None):
     """Compare action identity, explicit targets and tune result on sampled snapshots.
 
@@ -28,7 +55,8 @@ def evaluate(lines, expected_starts=None, expected_shards=None):
     """
     totals, warnings, categories, issues = Counter(), Counter(), {}, []
     games, decks, shards = {}, set(), {}
-    seats_by_deck = {}
+    seats_by_deck, trackers = {}, {}
+    previous, consumed, skill_counts = {}, {}, {}
     with Rules() as worker:
         for line in lines:
             if not line.strip():
@@ -42,6 +70,10 @@ def evaluate(lines, expected_starts=None, expected_shards=None):
                 raise ValueError('invalid game/step')
             if game not in games and step != 0: raise ValueError(f'game {game} did not start at step 0')
             record = games.setdefault(game, dict(steps=set(), decks=set(), rows=0))
+            if record.get('final_step') or record.get('shard', f['shard']) != f['shard']:
+                raise ValueError('observation after final step or across shards')
+            record['shard'] = f['shard']
+            record['final_step'] = f.get('final_step')
             if step in record['steps'] or step < record['rows']:
                 raise ValueError(f'duplicate or out-of-order observation: game {game}, step {step}')
             record['steps'].add(step)
@@ -57,20 +89,46 @@ def evaluate(lines, expected_starts=None, expected_shards=None):
             else:
                 initial = None
             if step == 0:
-                defeats = RoundDefeats()
+                trackers[game] = RoundDefeats()
             b = Board()
             b.feed(dict(duel=f['duel']))
+            # Fixture GUIDs are local to a snapshot. Carry only observed
+            # public switches, matching the same slot and definition.
+            prev = previous.get(game)
+            if prev and f.get('previousSwitch'):
+                prev.observe_switch()
+                consumed[game,prev.raw['viewer']] = {
+                    (ref,prev.cards[g]['id']) for g,ref in prev.switch_sources()
+                    if g in prev.spent_switch}
+            if not prev or prev.raw['duel']['round'] != duel['round']:
+                for seat in (1,2):
+                    consumed[game,seat] = set()
+                    skill_counts[game,seat] = Counter()
+            seat = b.raw['viewer']
+            for g,ref in b.switch_sources():
+                if (ref,b.cards[g]['id']) in consumed[game,seat]:
+                    b.spent_switch.add(g)
+            current = Counter(f.get('used_skills', []))
+            for skill in current - skill_counts[game,seat]:
+                b.observe_skill(skill)
+            skill_counts[game,seat] = current
+            consumed[game,seat] = {(ref,b.cards[g]['id']) for g,ref in b.switch_sources()
+                                   if g in b.spent_switch}
+            if f.get('final_step'):
+                previous.pop(game, None)
+            else:
+                previous[game] = b
             for i,used in enumerate(f['legend']):
                 b.legend_used[(b.raw['viewer']-1+i)%2+1] = used
             msg = dict(type='cost_revise',controller_id=b.raw['viewer'],cost_revise=f['quote'])
             s = b.feed(dict(server_seq=b.seq+1,msg_pack_list=[dict(messages=[msg])]))
             # Synthetic fixtures replace full snapshots and carry only public
             # history; missing round counters remain unknown.
-            s['defeated_this_round'] = defeats.observe(f['duel'], b.cards)
+            s['defeated_this_round'] = trackers[game].observe(f['duel'], b.cards)
             if initial is not None:
-                b.ledger_initial[b.raw['viewer']] = initial
-                b.ledger_initial_known[b.raw['viewer']] = True
-                s['card_ledger'] = b.card_ledger_snapshot()
+                ledger = s['card_ledger']
+                ledger['known'][0] = True
+                ledger['cards'] = [[0, cid, n, 0, 0, 0] for cid,n in sorted(initial.items())]
             b.round_skills.update(f.get('used_skills', []))
             row = model_row(b,s,worker)
             warnings.update(row['_capture_meta']['warnings'])
@@ -92,6 +150,31 @@ def evaluate(lines, expected_starts=None, expected_shards=None):
             actual_n = normalized(actual,count=True)
             expected_n = normalized(expected)
             totals['normalized_exact'] += int(actual_n==expected_n)
+            if 'checks' in f:
+                checks = {}
+                for (k,src,ts,el),check in zip(f['expected'], f['checks'], strict=True):
+                    identity, = normalized([(k,src,tuple(ts),el)])
+                    checks.setdefault(identity, []).append(check)
+                available = Counter(FACES[n-1] for field in duel['field_list']
+                                    if field['controller_id']==duel['controller_id']
+                                    for n in field['dice_side_list'])
+                faults = {}
+                for action in row['legal_actions']:
+                    identity, = normalized([key(action)])
+                    if identity not in checks:
+                        continue
+                    totals['variants_checked'] += 1
+                    errors = min((list(check_features(action,c,available))
+                                  for c in checks[identity]),key=len)
+                    for error in errors:
+                        faults.setdefault(identity,set()).add(error)
+                totals['strict_states'] += 1
+                totals['strict_exact'] += int(actual_n==expected_n and not faults)
+                for (k,src,ts,el),errors in faults.items():
+                    for tag in sorted(errors):
+                        totals[tag+'_mismatch'] += 1
+                        issues.append(dict(game=game,step=step,deck=label,tag=tag,kind=k,
+                                           source=src,targets=list(ts),element=el))
             for tag,items in [('hit',expected_n&actual_n),('miss',expected_n-actual_n),('extra',actual_n-expected_n)]:
                 totals[tag] += len(items)
                 for k,src,ts,el in sorted(items,key=str):
@@ -105,7 +188,7 @@ def evaluate(lines, expected_starts=None, expected_shards=None):
     requested = sorted(games) if expected_starts is None else list(expected_starts)
     missing = sorted(set(requested)-games.keys())
     unexpected = sorted(games.keys()-set(requested))
-    incomplete = sorted(gr for gr,r in games.items() if r['steps'] != set(range(r['rows'])))
+    incomplete = sorted(gr for gr,r in games.items() if r['final_step'] is False or r['steps'] != set(range(r['rows'])))
     return dict(games=len(games),decks=len(decks),totals=totals,categories=categories,warnings=warnings,issues=issues,
                 coverage=dict(requested=len(requested),missing_games=missing,unexpected_games=unexpected,missing_shards=sorted(set(expected_shards or [])-set(shards)),
                               incomplete_games=incomplete,shards=sorted(shards),shard_identity_overlap=shard_identity_overlap,

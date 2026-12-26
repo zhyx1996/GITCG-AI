@@ -9,7 +9,6 @@ baseline/generated/
 *.zip
 .assets/
 capture-sidecar/target/
-capture-sidecar/runs/
 
 .env*
 *.log
@@ -18,7 +17,7 @@ capture-sidecar/runs/
 *.pem
 capture-sidecar/**/keys/*
 !capture-sidecar/keys/gi.json
-!capture-sidecar/vendor/auto-artifactarium/keys/private_key_5.pem
+capture-sidecar/vendor/auto-artifactarium/keys/private_key_*.pem
 *.pcap
 *.pcapng
 *.key
@@ -36,5 +35,8 @@ checkpoints/
 *.jsonl
 !data/arena/decks.jsonl
 !evaluation/decisions.jsonl
-
 provider-private.jsonl
+
+# 根目录的本地验证日志
+/summit-validate-runner.log.stderr
+/summit-pool-runner.err

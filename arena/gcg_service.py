@@ -4,6 +4,7 @@ from copy import deepcopy
 from collections import Counter
 import json
 import time
+import hashlib
 from pathlib import Path
 
 from .gcg_live import _duel, _uint
@@ -12,7 +13,6 @@ from .protocol_input import context, model_input
 ZONES = {2: 'hand_zone', 5: 'summon_zone', 7: 'assist_zone', 8: 'on_stage_zone'}
 # GCGZoneType wire values (the protocol has gaps): deck 1, hand 2, character 3,
 # modify 4, summon 5, assist 7, onstage 8, rule 9. Only zones we can store.
-ZONE_FIELDS = {2: 'hand_zone', 5: 'summon_zone', 7: 'assist_zone', 8: 'on_stage_zone'}
 PHASES = {1: 'start', 2: 'draw', 3: 'choose_active', 4: 'dice', 5: 'action', 6: 'end',
           7: 'die', 8: 'fin', 9: 'pre_main', 10: 'reroll_dice', 11: 'switch_hands',
           12: 'discover'}
@@ -35,7 +35,9 @@ class RoundDefeats:
     def observe(self, d, cards):
         if d['round'] != self.current:
             self.seats.clear()
-            # A defeat can happen during the transition before the first action.
+            # End-phase defeats belong to the preceding round. A snapshot
+            # spanning a round boundary cannot establish a new defeat.
+            self.previous.clear()
             self.current = d['round']
         for field in d['field_list']:
             seat = field['controller_id']
@@ -49,6 +51,25 @@ class RoundDefeats:
                     self.previous[key] = hp
         viewer = d['controller_id']
         return [viewer in self.seats, 3-viewer in self.seats]
+
+
+def sequence_evidence(row, previous):
+    """Only exact challenge numbers explain a gap. A heartbeat may echo a counter."""
+    end = row['server_seq']
+    challenge, heartbeat = set(), set()
+    notes = row.get('preceding_notifications')
+    for pair in notes if isinstance(notes, list) else ():
+        if not isinstance(pair, list) or len(pair) != 2:
+            continue
+        cmd, seq = pair
+        if type(seq) is not int or not previous < seq < end:
+            continue
+        if cmd == 8660:
+            challenge.add(seq)
+        elif cmd == 1904:
+            heartbeat.add(seq)
+    return dict(challenge=sorted(challenge), heartbeat=sorted(heartbeat),
+                unresolved=max(0, end-previous-1-len(challenge)))
 
 
 class Board:
@@ -74,13 +95,9 @@ class Board:
             self.dice_slots = {}
             self.legend_used = {1: False, 2: False}
             self.round_skills = set()
+            self.spent_switch = set()
             self.action_history = []
             self.skill_results = []
-            # The capture stream has no authoritative starting deck. Keep only
-            # identities the client actually revealed and counts derived from
-            # observable events. Unknowns remain explicit for the model.
-            self.ledger_initial = {1: Counter(), 2: Counter()}
-            self.ledger_initial_known = {1: False, 2: False}
             self.ledger_played = {1: Counter(), 2: Counter()}
             self.ledger_tuned = {1: Counter(), 2: Counter()}
             self.ledger_discarded = {1: Counter(), 2: Counter()}
@@ -89,7 +106,6 @@ class Board:
             self.ledger_discard_known = False
             # Ledger bookkeeping is keyed by card instance, not by the
             # repeated new_card/card_update notifications for the same GUID.
-            self.ledger_seen_initial_guids = set()
             self.ledger_seen_played_guids = set()
             self.ledger_seen_tuned_guids = set()
             # Hand removals and attachment updates can occur in the same
@@ -120,25 +136,24 @@ class Board:
                 field['dice_slots'] = list(self.dice_slots[seat])
                 if own and len(faces) != int(field.get('dice_count', len(faces))):
                     self.flags.add('snapshot_dice_count_mismatch')
-            if d.get('controller_id') in self.fields:
-                self._refresh_hand_reveals(d['controller_id'])
         else:
             if not self.raw:
                 raise ValueError('snapshot required')
             seq = _uint(row['server_seq'])
             if seq <= self.seq:
                 return None
-            self.skipped += seq - self.seq - 1
+            self.skipped += sequence_evidence(row, self.seq)['unresolved']
             self.seq = seq
             d = self.raw['duel']
             d['server_seq'] = seq
             for pack in row['msg_pack_list']:
+                if (pack.get('action_type') == 5 and pack.get('controller_id') == self.raw['viewer']
+                        and any(m.get('type') == 'select_on_stage' for m in pack['messages'])):
+                    self.observe_switch()
                 for msg in pack['messages']:
                     self.apply(d, msg)
             self._finalize_pending_plays()
             d['card_list'] = list(self.cards.values())
-            if d.get('controller_id') in self.fields:
-                self._refresh_hand_reveals(d['controller_id'])
 
         # A message pack contains intermediate states. Publish only after the
         # whole pack (and therefore the entire row) has been applied.
@@ -166,47 +181,47 @@ class Board:
             and c.get('skill_limits_list')}
         return state
 
-    def _ledger_seat(self, owner):
-        """Map a protocol controller seat to self=0/opponent=1."""
-        viewer = self.raw.get('viewer') if isinstance(self.raw, dict) else None
-        if owner not in (1, 2) or viewer not in (1, 2):
-            return None
-        return 0 if owner == viewer else 1
+    def switch_sources(self):
+        """Public per-round fast-switch effects, keyed by instance."""
+        f = self.fields[self.raw['viewer']]
+        for zone, kind, definition in (('character_zone','character',1203),
+                                       ('assist_zone','support',322002),
+                                       ('summon_zone','summon',116041)):
+            for slot, guid in enumerate(f[zone]['card_list']):
+                if self.cards.get(guid, {}).get('id') == definition:
+                    yield guid, f'self/{kind}/{slot}'
 
-    def _ledger_reveal(self, card):
-        """Remember a card identity only when the client reveals it in hand.
+    def observe_switch(self):
+        f = self.fields[self.raw['viewer']]
+        eligible = [g for g, ref in self.switch_sources() if g not in self.spent_switch
+                    and ('/character/' not in ref or g == f.get('on_stage_character_guid'))]
+        if not eligible:
+            return
+        # Active character passives resolve before team statuses.
+        if self.cards[eligible[0]]['id'] == 1203:
+            self.spent_switch.add(eligible[0])
+            return
+        others = list(f['on_stage_zone']['card_list'])
+        for g in f['character_zone']['card_list']:
+            others.extend(self.attachments.get((self.raw['viewer'],str(g)), []))
+        if len(eligible) > 1 or any(self.cards.get(g, {}).get('id') in
+                (303136, 303206, 302303, 115051, 115053, 115054, 115055, 115056) for g in others):
+            self.flags.add('ambiguous_fast_switch')
+            return
+        self.spent_switch.add(eligible[0])
 
-        ``new_card`` and ``card_update`` are notifications about the same card
-        instance and can be delivered repeatedly.  Zone membership, not the
-        notification type, determines whether the identity is an action card
-        in hand.  This deliberately does not count characters, attachments,
-        summons or supports as initial deck cards.
-        """
-        if not isinstance(card, dict):
-            return
-        guid = _uint(card.get('guid', 0))
-        card_id = _uint(card.get('id', 0))
-        owner = card.get('controller_id')
-        viewer = self.raw.get('viewer') if isinstance(self.raw, dict) else None
-        if guid == 0 or card_id == 0 or owner != viewer:
-            return
-        if not card.get('is_show', False):
-            return
-        field = self.fields.get(owner)
-        if not isinstance(field, dict):
-            return
-        in_hand = guid in field.get('hand_zone', {}).get('card_list', [])
-        if not in_hand or guid in self.ledger_seen_initial_guids:
-            return
-        self.ledger_seen_initial_guids.add(guid)
-        # This is the count of distinct identities actually seen in the
-        # viewer's hand. It is not a claim that the full 30-card deck is known.
-        self.ledger_initial[owner][card_id] += 1
+    def observe_skill(self, skill):
+        # Re-summoning Solar Isotoma refreshes its once-per-round switch.
+        if skill == 16042:
+            for guid, _ in self.switch_sources():
+                if self.cards[guid]['id'] == 116041:
+                    self.spent_switch.discard(guid)
+        self.round_skills.add(skill)
 
     def card_ledger_snapshot(self):
         """Return the model's cumulative card ledger for this player view.
 
-        Own hidden identities are revealed by the client and can be counted.
+        Counts are partial even for the viewer (e.g. a mid-game snapshot).
         Opponent identities enter only through a public play/move event. The
         initial deck is intentionally marked unknown because the initial
         card_id_list is a definition catalogue, not the player's deck.
@@ -219,35 +234,21 @@ class Board:
         other = 3 - own if own else None
         if own is None:
             return dict(legend=[None, None], known=[False, False, False, False], cards=[])
-        own_cards = self.ledger_initial[own]
-        # Any revealed card identity may include the opponent's public character
-        # cards; those are not action cards in the opponent's hand and must not
-        # be put into the private initial-card bucket. Therefore only own
-        # revealed identities are used for the initial/revealed count.
-        own_keys = set(own_cards) | set(self.ledger_played[own]) | set(self.ledger_tuned[own]) | set(self.ledger_discarded[own])
+        # Hand reveals include generated cards. Never infer starting composition.
+        own_keys = set(self.ledger_played[own]) | set(self.ledger_tuned[own]) | set(self.ledger_discarded[own])
         cards = []
         for key in sorted(own_keys):
-            cards.append([0, key, own_cards[key], self.ledger_played[own][key],
+            cards.append([0, key, 0, self.ledger_played[own][key],
                           self.ledger_tuned[own][key], self.ledger_discarded[own][key]])
         for key, count in sorted(self.ledger_played[other].items()):
             cards.append([1, key, 0, count, 0, 0])
         return dict(
             legend=[bool(self.legend_used.get(own, False)),
                     bool(self.legend_used.get(other, False))],
-            known=[bool(self.ledger_initial_known[own]), True, False,
+            known=[False, False, False,
                    bool(self.ledger_discard_known)],
             cards=cards,
         )
-
-    def _refresh_hand_reveals(self, owner):
-        """Catch a revealed own-hand card after its zone move is applied."""
-        field = self.fields.get(owner)
-        if not isinstance(field, dict):
-            return
-        for guid in field.get('hand_zone', {}).get('card_list', []):
-            card = self.cards.get(guid)
-            if isinstance(card, dict):
-                self._ledger_reveal(card)
 
     def _record_played(self, owner, guid):
         """Count one public play of a card instance, regardless of later zone copies."""
@@ -401,6 +402,7 @@ class Board:
         if t == 'duel_data_change':
             if m.get('round') and m['round'] > d['round']:
                 self.round_skills.clear()
+                self.spent_switch.clear()
                 d['round'] = m['round']
                 for side in self.fields.values():
                     side['is_passed'] = False
@@ -538,7 +540,7 @@ class Board:
         if t == 'use_skill_end':
             owner = self._owner_for(m.get('card_guid'), m)
             if owner == self.raw['viewer'] and m.get('skill_id'):
-                self.round_skills.add(m['skill_id'])
+                self.observe_skill(m['skill_id'])
             self._log_action('use_skill_end', controller_id=owner,
                              card_guid=m.get('card_guid'), skill_id=m.get('skill_id'))
             return
@@ -608,12 +610,14 @@ class Board:
                 cards = f.setdefault(name, {'card_list': []})['card_list']
                 if guid in cards:
                     cards.remove(guid)
-            if t == 'move_card':
-                # Zone 1 is the deck. Drawing from it reduces the remaining
-                # deck count; returning to it increases it.
-                if target == 1 or source == 1:
-                    f['deck_card_num'] = max(0, int(f.get('deck_card_num', 0))
-                                             + int(target == 1) - int(source == 1))
+            # Zone 1 has a count only. Generation/removal can bypass move_card.
+            entering = t != 'remove_cards' and target == 1
+            leaving = t != 'add_cards' and source_zone == 1
+            if entering != leaving:
+                count = f.get('deck_card_num', 0) + int(entering) - int(leaving)
+                if count < 0:
+                    self.flags.add('deck_count_underflow')
+                f['deck_card_num'] = max(0, count)
             if t != 'remove_cards' and target in ZONES:
                 cards = f[ZONES[target]]['card_list']
                 position = m.get('pos')
@@ -628,8 +632,6 @@ class Board:
             # and ordinary moves. It is not evidence of a discard. Keep the
             # discard channel explicitly unknown until a reliable notification
             # is observed; never put a guess into the training ledger.
-            if owner == self.raw.get('viewer'):
-                self._refresh_hand_reveals(owner)
         return
 
     def _finalize_pending_plays(self):
@@ -871,6 +873,16 @@ def serve(source, output, once=False, poll=.2, stop=None):
                     offset += len(line)
                     if not line.strip():
                         continue
+                    if not once:
+                        # Keep read times separate from model observations. Bind to
+                        # exact bytes so a rotated log cannot inherit old times.
+                        stamp = dict(end=offset, sha256=hashlib.sha256(line).hexdigest(),
+                                     read_ms=time.time_ns() // 1_000_000)
+                        try:
+                            with source.with_suffix('.times.jsonl').open('a', encoding='utf8') as clock:
+                                print(json.dumps(stamp), file=clock)
+                        except OSError:
+                            pass  # Timing is optional, never block state updates.
                     try:
                         state = board.feed(json.loads(line))
                     except (ValueError, KeyError, TypeError, AttributeError, IndexError) as exc:

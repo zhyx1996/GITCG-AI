@@ -67,6 +67,7 @@ class Rules:
         ledger = row.get('card_ledger') or {}
         if ledger.get('known', [False])[0]:
             request['initial'] = [cid for side,cid,n,*_ in ledger['cards'] if side==0 for _ in range(n)]
+        request['spentSwitch'] = row.get('_capture_meta', {}).get('spent_switch', [])
         request['attachments'] = row.get('_capture_meta', {}).get('hand_mods', {})
         p = self.process
         p.stdin.write(json.dumps(request, allow_nan=False) + '\n')
@@ -190,6 +191,7 @@ def model_row(board, state, rules):
             return row
     viewer = board.raw['viewer']
     field = board.fields[viewer]
+    meta['spent_switch'] = [ref for g,ref in board.switch_sources() if g in board.spent_switch]
     meta['hand_mods'] = {slot: [board.cards[g]['id'] for g in board.attachments.get((viewer,str(guid)), [])
                                 if g in board.cards and board.cards[g].get('id')]
                          for slot,guid in enumerate(field.get('hand_zone',{}).get('card_list',[]))}

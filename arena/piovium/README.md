@@ -46,3 +46,7 @@ python -m arena.gcg_benchmark runs/pool-a.jsonl runs/pool-b.jsonl --start 0 --co
 对比按动作类型、技能或手牌槽位、原生 RPC 显式给出的目标 ID 以及调和目标骰面形成集合。相同动作的不同支付方案只算一次。未模拟手牌专属效果与调和映射，因此部分不可用项或被改动的候选可能不同。
 
 报告同时给出 exact（必须逐字一致）、normalized_exact（把原生 RPC 留空、默认攻击对方出战角色的技能主伤害目标显式化）、hit/miss/extra 和按动作分类。只有 exact 与 normalized_exact 都等于 totals.states，issues、warnings 与 coverage 的 missing/extra/incomplete 均为空，且分片和座位覆盖符合预期，才表示此抽样没有发现候选集合差异。issues 列出差异的具体 game、step、卡牌稳定 ID 或动作类型；implicit_target_skills 统计比较时原生 RPC 未显式给出主目标的技能数（按双方计算）。coverage 核对收到的局号、分片和完整步号，并按合成夹具携带的赛事卡组编号统计不同卡组及双座覆盖，跨分片重复按携带该编号的观测核对。它不把开局抽到的手牌当作完整牌组。它不代表技能伤害、合法目标可选性或出牌策略正确。
+
+新版夹具在结算完毕后才标记最后一条记录为 final_step。旧夹具缺少该字段时无法识别尾部截断。previousSwitch 只记录上一步是否主动切人。checks 保存原生费用、支付骰数和行动速度，只用于核对答案。
+
+strict_states 是携带 checks 的局面数，strict_exact 要求归一化动作集合一致，且所有匹配的支付变体均通过费用、骰面库存、支付要求和行动速度检查。允许不同的合法支付方式，不要求和原生推荐选择相同，也不检查是否穷举所有付费组合。旧夹具需重新生成才能做严格检查。合成快照提供己方牌组、技能记录和费用报价，不能替代真实增量消息的还原测试。
