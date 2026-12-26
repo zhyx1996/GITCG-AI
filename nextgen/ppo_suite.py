@@ -202,12 +202,32 @@ def ppo_batch(model, optimizer, trajectories, catalog, device, epochs, bc=None):
                 outcome_mean=sum(t["outcome"] for t in trajectories) / max(1, len(trajectories)))
 
 
-ENGINE_RETRY_MARKERS = ("invalid int32: NaN", "Selected dice doesn't meet requirement")
+ENGINE_RETRY_MARKERS = (
+    "invalid int32: NaN",
+    "Selected dice doesn't meet requirement",
+    # The Node strategy worker runs inside a 3s VM watchdog. A single busy
+    # strategy decision must abandon this game rather than the whole batch.
+    "Script execution timed out after 3000ms",
+)
 
 
 def retryable_engine_error(error):
-    message = str(error)
-    return message if any(marker in message for marker in ENGINE_RETRY_MARKERS) else None
+    """Return a replayable simulator/strategy failure, never an arbitrary bug.
+
+    arena.match wraps callback failures as RuntimeError([...]), so the marker
+    can be repr-escaped (e.g. ``doesn\\'t``) and the message may be a list.
+    Normalize through unicode_escape only for matching; return the original
+    diagnostic for logs. All listed failures only invalidate this rollout: the
+    retry uses a fresh state seed and its complete trajectory is recomputed.
+    """
+    raw = str(error)
+    # A RuntimeError from the simulator lists each seat error as a Python repr.
+    # Decode escaped quotes/backslashes so markers are independent of wrapping.
+    try:
+        message = raw.encode("utf-8").decode("unicode_escape")
+    except UnicodeError:
+        message = raw
+    return raw if any(marker in raw or marker in message for marker in ENGINE_RETRY_MARKERS) else None
 
 
 def eval_play(job):

@@ -8,6 +8,58 @@ from arena.test_protocol_input import duel
 
 
 class ServiceTest(unittest.TestCase):
+    def test_round_defeat_and_zero_hp(self):
+        b = Board()
+        b.feed(duel(1))
+        def feed(seq, msg):
+            return b.feed(dict(server_seq=seq, msg_pack_list=[dict(messages=[msg])]))
+        s = feed(1, dict(type='token_change', card_guid=11, token_type=1,
+                         before_raw=9, after_raw=0))
+        self.assertEqual(s['defeated_this_round'], [True, False])
+        self.assertIn(dict(key=1, value=0), b.cards[11]['token_list'])
+        s = feed(2, dict(type='duel_data_change', round=4))
+        self.assertEqual(s['defeated_this_round'], [False, False])
+
+    def test_viewer_costs(self):
+        b = Board()
+        start = duel(1)
+        start['duel']['server_seq'] = 1
+        b.feed(start)
+        def feed(seq, *messages):
+            return b.feed(dict(server_seq=seq, msg_pack_list=[dict(messages=messages)]))
+        own = dict(type='cost_revise', controller_id=1,
+                   cost_revise=dict(skill_costs=[dict(skill_id=14071)]))
+        other = dict(type='cost_revise', controller_id=2,
+                     cost_revise=dict(play_card_cost_list=[dict(card_id=999)]))
+        out = feed(2, own, other)
+        self.assertEqual(out['cost_revision'], dict(seq=2, **own['cost_revise']))
+        self.assertNotIn('cost_revision', out['visible'])
+        out = feed(3, dict(type='cost_dice', controller_id=1, selected=[0]))
+        self.assertIsNone(out['cost_revision'])
+        self.assertEqual(out['payments'], [dict(selected=[0])])
+        self.assertIsNone(feed(4, own, dict(own, cost_revise=None))['cost_revision'])
+
+    def test_second_viewer_after_reroll(self):
+        b = Board()
+        start = duel(2, reveal_opponent_hand=True)
+        start['duel']['server_seq'] = 64
+        b.feed(start)
+        b.ledger_played[1][330013] += 1
+        b.ledger_played[2][321005] += 1
+        cards = b.card_ledger_snapshot()['cards']
+        self.assertIn([1, 330013, 0, 1, 0, 0], cards)
+        self.assertIn([0, 321005, 0, 1, 0, 0], cards)
+        b.feed(dict(server_seq=65, msg_pack_list=[dict(messages=[
+            dict(type='update_controller', allow_controller_list=[
+                dict(key=1, value=1), dict(key=2, value=0)]),
+            dict(type='dice_reroll', controller_id=2, dice=[], selected=[])
+        ])]))
+        self.assertEqual(b.allowed_controllers, [1])
+        end = b.feed(dict(server_seq=66, msg_pack_list=[dict(messages=[
+            dict(type='game_over', winner=1, reason=1)])]))
+        self.assertEqual((end['viewer'], end['winner']), (2, 1))
+        self.assertFalse(end['decision_ready'])
+
     def test_sequence(self):
         b = Board()
         start = duel(1)

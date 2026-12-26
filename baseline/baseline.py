@@ -12,7 +12,10 @@ from gitcg import (
 )
 
 ENGINE = "0.23.0"
-RULES = "v7.2.0"
+import os
+RULES = os.environ.get("GITCG_RULES", "v7.2.0")
+if RULES not in ("v7.2.0", "v7.3.0"):
+    raise ValueError("unsupported GITCG_RULES")
 PROTOCOL = "piovium-trace-v1"
 # Known starter characters and shared, unrestricted support/food/event cards.
 CHARACTERS = [[1411, 1510, 2103], [1609, 2203, 1608]]

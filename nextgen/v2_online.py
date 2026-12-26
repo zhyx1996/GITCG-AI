@@ -1,9 +1,16 @@
 """Resumable V2 online PPO. One immutable behavior checkpoint per rollout."""
+import os
+import sys
+
+# Set before importing matching, inference or training modules. Spawned workers inherit it.
+if __name__ == "__main__":
+    legacy = any(a in sys.argv for a in ("--round2", "--round3", "--round4", "--round5"))
+    os.environ["GITCG_RULES"] = "v7.2.0" if legacy else "v7.3.0"
+
 import argparse
 import hashlib
 from . import mcp_transformer
 import json
-import os
 from pathlib import Path
 import random
 import shutil
@@ -42,6 +49,7 @@ def link(src, dst):
 
 
 FOURTH = False
+FIFTH = False
 
 
 def curriculum(arena, rng):
@@ -59,11 +67,17 @@ def schedule(n, arena):
     labels = collect.weighted_pool(SIZE)
     rng.shuffle(labels)
     learners = curriculum(arena, rng) if FOURTH else None
+    if FIFTH:
+        from .ppo_suite import DECKS, EXPERTS
+        rivals = ['raiden']*38 + ['ailin']*38 + [k for k in EXPERTS if k not in ('raiden','ailin')]*13
+        rng.shuffle(rivals)
     for i, label in enumerate(labels):
         idx = n * SIZE + i
         job = collect.schedule_job(idx, label, rng, arena)
         if FOURTH:
             job['decks'][0] = learners[i]
+        if FIFTH and label == 'expert':
+            job['decks'][1] = dict(DECKS[rivals.pop()])
         job.update(seed=SEED + idx, learner=str(weights(n)))
         if label == 'history':
             job['rival'] = rng.choice(HISTORY)
@@ -118,14 +132,37 @@ def assess(pool, arena, n, final=False):
         return data['summary']
     jobs = evaluation_jobs(arena, str(weights(n)), 1, 100 if final else 12,
                            True, base=FINAL if final else STAGE)
-    rows = []
-    for i, future in enumerate(as_completed([pool.submit(eval_play,j) for j in jobs]),1):
-        row = future.result()
-        if row.get('engine_error'):
-            raise RuntimeError(row)
-        rows.append(row)
-        if i%50 == 0:
-            print(folder.name,n,i,len(jobs),flush=True)
+    if FIFTH and final:
+        jobs = [j for j in jobs if j[1]!='expert-mirror']
+        jobs.extend(evaluation_jobs(arena,str(weights(n)),20,0,True,base=FINAL))
+    cache = folder/f'{n:02}-{sha}.partial'
+    cache.mkdir(exist_ok=True)
+    rows, pending = [], {}
+    for j in jobs:
+        key = hashlib.sha256(json.dumps(j,sort_keys=True,default=str).encode()).hexdigest()
+        file = cache/f'{key}.json'
+        if file.exists():
+            rows.append(json.loads(file.read_bytes()))
+        else:
+            pending[pool.submit(eval_play,j)] = (j,file)
+    for attempt in range(3):
+        retry = {}
+        for future in as_completed(pending):
+            job,file = pending[future]
+            row = future.result()
+            if row.get('engine_error'):
+                if attempt == 2 or 'Script execution timed out' not in row['error']:
+                    raise RuntimeError(row)
+                print('retry timeout',job[:3],flush=True)
+                retry[pool.submit(eval_play,job)] = (job,file)
+                continue
+            write_json(file,row)
+            rows.append(row)
+            if len(rows)%50 == 0:
+                print(folder.name,n,len(rows),len(jobs),flush=True)
+        pending = retry
+        if not pending:
+            break
     rows.sort(key=lambda r:(r['opponent'],r['seed'],r['seat']))
     summary = summarize(rows)
     write_json(path,dict(sha=sha,summary=summary,rows=rows))
@@ -187,6 +224,8 @@ def run(pool, third=False):
             raise RuntimeError('resume mismatch')
         del state
     model.load_state_dict(torch.load(weights(len(metrics)), map_location='cpu', weights_only=True))
+    if FIFTH and not metrics:
+        assess(pool, arena, 0, True)
     best, score = 0, -1
     for n in range(ROUNDS+1):
         if FOURTH and time.time() > float(os.getenv('V2_END','inf')):
@@ -212,6 +251,9 @@ def run(pool, third=False):
             continue
         start = time.time()
         games = collect_batch(pool, arena, n)
+        # A completed batch is durable even if the following update is
+        # interrupted. On resume, reuse its files; only rollouts that are
+        # still missing from the frozen manifest are sampled again.
         if n == 0:
             games.extend(extra)
         rows = [r for g in games for r in g['actions']]
@@ -258,16 +300,20 @@ def run(pool, third=False):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
-    parser.add_argument('--round3', action='store_true')
-    parser.add_argument('--round4', action='store_true')
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument('--round2', action='store_true')
+    group.add_argument('--round3', action='store_true')
+    group.add_argument('--round4', action='store_true')
+    group.add_argument('--round5', action='store_true')
     args = parser.parse_args()
+    sixth = not legacy
     if args.round3:
         ROOT = Path('runs/v2-online-03')
         START = Path('runs/v2-online-02/last.pt')
         HISTORY = (*HISTORY, 'runs/v2-online-02/best.pt', str(START))
         SEED, ROUNDS = 65432100, 32
         STAGE, FINAL = 65632100, 65932100
-    if args.round4:
+    if args.round4 or args.round5 or sixth:
         FOURTH = True
         os.environ.setdefault('V2_CACHE_INFERENCE', '1')
         ROOT = Path('runs/v2-online-04')
@@ -276,6 +322,32 @@ if __name__ == '__main__':
         collect.POOL_WEIGHTS = dict(expert=40,history=20,recent=20,openshen=10,dstcg=5,rule=5)
         SEED, ROUNDS = 76432100, 64
         STAGE, FINAL = 76632100, 76932100
+    if args.round5 or sixth:
+        FIFTH = True
+        ROOT = Path('runs/v2-online-05')
+        START = Path('runs/v2-online-04/last.pt')
+        HISTORY = (*HISTORY, str(START))
+        collect.POOL_WEIGHTS = dict(expert=50,history=20,recent=15,openshen=10,dstcg=5)
+        SEED, STAGE, FINAL = 86432100, 86632100, 86932100
+    if sixth:
+        ROOT = Path("runs/v2-online-06")
+        START = Path("runs/v2-online-05/last.pt")
+        HISTORY = (*HISTORY, str(START))
+        SEED, STAGE, FINAL = 96432100, 96632100, 96932100
+        from .catalog import CACHE73, ASSETS
+        from .ledger import skill_effects
+        from arena.match import RULES
+        if RULES != train.Catalog().rules or RULES != "v7.3.0":
+            raise RuntimeError("training rules mismatch")
+        skill_effects(True)
+        stamp = ROOT/"environment.json"
+        env = dict(rules=RULES, start=digest(START), cards=digest(CACHE73),
+                   definitions=digest(ASSETS/"piovium-7.3.tar.gz"))
+        if stamp.exists() and json.loads(stamp.read_bytes()) != env:
+            raise RuntimeError("training environment changed")
+        ROOT.mkdir(parents=True,exist_ok=True)
+        write_json(stamp,env)
+        print(env,flush=True)
     ROOT.mkdir(parents=True,exist_ok=True)
     os.environ['GI_TCG_INFERENCE_DEVICE']='cuda'
     torch.set_num_threads(2)

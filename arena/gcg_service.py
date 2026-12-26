@@ -1,5 +1,7 @@
 """Headless local state service for decoded GCG JSONL. No packet or login access."""
 import argparse
+from copy import deepcopy
+from collections import Counter
 import json
 import time
 from pathlib import Path
@@ -23,6 +25,32 @@ END_REASONS = {0: 'default', 1: 'die', 2: 'surrender', 3: 'disconnected', 4: 'ro
 ZONE_WIRE_NAMES = ('BENLPCKCKLL', 'BMOKPICFFJK', 'EGFAAHDKNND', 'EBCPLLCEDJB', 'DPDKMLHALOI')
 
 
+class RoundDefeats:
+    """Only count observed transitions, never infer the round of an old defeat."""
+    def __init__(self):
+        self.previous = {}
+        self.current = None
+        self.seats = set()
+
+    def observe(self, d, cards):
+        if d['round'] != self.current:
+            self.seats.clear()
+            # A defeat can happen during the transition before the first action.
+            self.current = d['round']
+        for field in d['field_list']:
+            seat = field['controller_id']
+            for slot, guid in enumerate(field.get('character_zone', {}).get('card_list', [])):
+                card = cards.get(guid, {})
+                key = (seat, slot, card.get('id'))
+                hp = next((t['value'] for t in card.get('token_list', []) if t['key']==1), None)
+                if hp is not None:
+                    if hp == 0 and self.previous.get(key, 0) > 0:
+                        self.seats.add(seat)
+                    self.previous[key] = hp
+        viewer = d['controller_id']
+        return [viewer in self.seats, 3-viewer in self.seats]
+
+
 class Board:
     def __init__(self):
         self.raw = None
@@ -38,20 +66,62 @@ class Board:
             self.flags = set()
             self.skipped = 0
             self.winner = None
+            self.defeats = RoundDefeats()
             self.last_roll_round = d['round']
             self.allowed_controllers = []
+            self.cost_revision = None
             self.attachments = {}
             self.dice_slots = {}
+            self.legend_used = {1: False, 2: False}
+            self.round_skills = set()
+            self.action_history = []
+            self.skill_results = []
+            # The capture stream has no authoritative starting deck. Keep only
+            # identities the client actually revealed and counts derived from
+            # observable events. Unknowns remain explicit for the model.
+            self.ledger_initial = {1: Counter(), 2: Counter()}
+            self.ledger_initial_known = {1: False, 2: False}
+            self.ledger_played = {1: Counter(), 2: Counter()}
+            self.ledger_tuned = {1: Counter(), 2: Counter()}
+            self.ledger_discarded = {1: Counter(), 2: Counter()}
+            # A player-view stream does not expose a discard reason distinct
+            # from ordinary movement. Unknown is safer than false precision.
+            self.ledger_discard_known = False
+            # Ledger bookkeeping is keyed by card instance, not by the
+            # repeated new_card/card_update notifications for the same GUID.
+            self.ledger_seen_initial_guids = set()
+            self.ledger_seen_played_guids = set()
+            self.ledger_seen_tuned_guids = set()
+            # Hand removals and attachment updates can occur in the same
+            # message pack.  Keep them pending until the complete pack has
+            # been applied so an equipment card is not mistaken for a played
+            # event card merely because it temporarily left the hand.
+            self._pending_hand_leaves = []
+            # A snapshot is the initial authoritative state. Older captures
+            # omit dice slots entirely; keep count-only tracks rather than
+            # pretending the empty list means a known set of real faces.
+            self.dice_complete = {1: False, 2: False}
             for seat, field in self.fields.items():
                 for owner, zone in field.get('modify_zone_map', {}).items():
                     if isinstance(zone, dict) and isinstance(zone.get('card_list'), list):
                         self.attachments[(seat, str(owner))] = list(zone['card_list'])
+            for seat in self.fields:
+                for zone in ZONES.values():
+                    self.fields[seat].setdefault(zone, {'card_list': []})
+            for seat, field in self.fields.items():
                 # Full snapshots send real face values only for the viewer.
                 # Opponent faces are unknown, never an empty list of real dice.
                 faces = field.get('dice_side_list', [])
-                self.dice_slots[seat] = list(faces) if seat == d.get('controller_id') else []
-                if seat == d.get('controller_id') and len(faces) != int(field.get('dice_count', len(faces))):
+                own = seat == d.get('controller_id')
+                self.dice_slots[seat] = list(faces) if own else []
+                self.dice_complete[seat] = own
+                # Keep the fixed-slot representation aligned with the public
+                # side context from the first snapshot as well.
+                field['dice_slots'] = list(self.dice_slots[seat])
+                if own and len(faces) != int(field.get('dice_count', len(faces))):
                     self.flags.add('snapshot_dice_count_mismatch')
+            if d.get('controller_id') in self.fields:
+                self._refresh_hand_reveals(d['controller_id'])
         else:
             if not self.raw:
                 raise ValueError('snapshot required')
@@ -65,7 +135,13 @@ class Board:
             for pack in row['msg_pack_list']:
                 for msg in pack['messages']:
                     self.apply(d, msg)
+            self._finalize_pending_plays()
             d['card_list'] = list(self.cards.values())
+            if d.get('controller_id') in self.fields:
+                self._refresh_hand_reveals(d['controller_id'])
+
+        # A message pack contains intermediate states. Publish only after the
+        # whole pack (and therefore the entire row) has been applied.
         view = context(self.raw)
         for side in ('self', 'opponent'):
             for char in view[side]['characters']:
@@ -75,137 +151,529 @@ class Board:
                 for key in ('hp', 'energy'):
                     if key in tokens and tokens[key] > tokens.get('max_' + key, tokens[key]):
                         self.flags.add('inconsistent_' + key)
-        return dict(schema='gcg-board-v1', seq=self.seq, viewer=view['viewer'],
-                    skipped_numbers=self.skipped, warnings=sorted(self.flags),
-                    winner=self.winner, visible=model_input(view), decision_ready=False)
+        state = dict(schema='gcg-board-v1', seq=self.seq, viewer=view['viewer'],
+                     skipped_numbers=self.skipped, warnings=sorted(self.flags),
+                     winner=self.winner, visible=model_input(view),
+                     card_ledger=self.card_ledger_snapshot(), decision_ready=False)
+        state['defeated_this_round'] = self.defeats.observe(d, self.cards)
+        state['cost_revision'] = deepcopy(self.cost_revision)
+        state['payments'] = [dict(selected=list(m['selected']))
+            for pack in row.get('msg_pack_list', []) for m in pack['messages']
+            if m.get('type') == 'cost_dice' and m.get('controller_id') == view['viewer']
+            and isinstance(m.get('selected'), list)]
+        state['skill_limits'] = {str(g): deepcopy(c['skill_limits_list'])
+            for g,c in self.cards.items() if c.get('controller_id') == view['viewer']
+            and c.get('skill_limits_list')}
+        return state
+
+    def _ledger_seat(self, owner):
+        """Map a protocol controller seat to self=0/opponent=1."""
+        viewer = self.raw.get('viewer') if isinstance(self.raw, dict) else None
+        if owner not in (1, 2) or viewer not in (1, 2):
+            return None
+        return 0 if owner == viewer else 1
+
+    def _ledger_reveal(self, card):
+        """Remember a card identity only when the client reveals it in hand.
+
+        ``new_card`` and ``card_update`` are notifications about the same card
+        instance and can be delivered repeatedly.  Zone membership, not the
+        notification type, determines whether the identity is an action card
+        in hand.  This deliberately does not count characters, attachments,
+        summons or supports as initial deck cards.
+        """
+        if not isinstance(card, dict):
+            return
+        guid = _uint(card.get('guid', 0))
+        card_id = _uint(card.get('id', 0))
+        owner = card.get('controller_id')
+        viewer = self.raw.get('viewer') if isinstance(self.raw, dict) else None
+        if guid == 0 or card_id == 0 or owner != viewer:
+            return
+        if not card.get('is_show', False):
+            return
+        field = self.fields.get(owner)
+        if not isinstance(field, dict):
+            return
+        in_hand = guid in field.get('hand_zone', {}).get('card_list', [])
+        if not in_hand or guid in self.ledger_seen_initial_guids:
+            return
+        self.ledger_seen_initial_guids.add(guid)
+        # This is the count of distinct identities actually seen in the
+        # viewer's hand. It is not a claim that the full 30-card deck is known.
+        self.ledger_initial[owner][card_id] += 1
+
+    def card_ledger_snapshot(self):
+        """Return the model's cumulative card ledger for this player view.
+
+        Own hidden identities are revealed by the client and can be counted.
+        Opponent identities enter only through a public play/move event. The
+        initial deck is intentionally marked unknown because the initial
+        card_id_list is a definition catalogue, not the player's deck.
+        """
+        # ``viewer`` is the protocol controller seat (1 or 2), not the
+        # relative model side.  Keep the seat here; the snapshot uses ``own``
+        # only as the lookup key for ledger_* and legend_used.
+        viewer = self.raw.get('viewer') if isinstance(self.raw, dict) else None
+        own = viewer if viewer in (1, 2) else None
+        other = 3 - own if own else None
+        if own is None:
+            return dict(legend=[None, None], known=[False, False, False, False], cards=[])
+        own_cards = self.ledger_initial[own]
+        # Any revealed card identity may include the opponent's public character
+        # cards; those are not action cards in the opponent's hand and must not
+        # be put into the private initial-card bucket. Therefore only own
+        # revealed identities are used for the initial/revealed count.
+        own_keys = set(own_cards) | set(self.ledger_played[own]) | set(self.ledger_tuned[own]) | set(self.ledger_discarded[own])
+        cards = []
+        for key in sorted(own_keys):
+            cards.append([0, key, own_cards[key], self.ledger_played[own][key],
+                          self.ledger_tuned[own][key], self.ledger_discarded[own][key]])
+        for key, count in sorted(self.ledger_played[other].items()):
+            cards.append([1, key, 0, count, 0, 0])
+        return dict(
+            legend=[bool(self.legend_used.get(own, False)),
+                    bool(self.legend_used.get(other, False))],
+            known=[bool(self.ledger_initial_known[own]), True, False,
+                   bool(self.ledger_discard_known)],
+            cards=cards,
+        )
+
+    def _refresh_hand_reveals(self, owner):
+        """Catch a revealed own-hand card after its zone move is applied."""
+        field = self.fields.get(owner)
+        if not isinstance(field, dict):
+            return
+        for guid in field.get('hand_zone', {}).get('card_list', []):
+            card = self.cards.get(guid)
+            if isinstance(card, dict):
+                self._ledger_reveal(card)
+
+    def _record_played(self, owner, guid):
+        """Count one public play of a card instance, regardless of later zone copies."""
+        if owner not in (1, 2) or guid in self.ledger_seen_played_guids:
+            return
+        card = self.cards.get(guid, {})
+        card_id = _uint(card.get('id', 0))
+        if not card_id or not card.get('is_show', False):
+            return
+        self.ledger_seen_played_guids.add(guid)
+        self.ledger_played[owner][card_id] += 1
+
+    def _record_tuned(self, owner, guid):
+        if owner not in (1, 2) or owner != self.raw.get('viewer'):
+            return
+        if guid in self.ledger_seen_tuned_guids:
+            return
+        card = self.cards.get(guid, {})
+        card_id = _uint(card.get('id', 0))
+        if not card_id:
+            self.flags.add('unknown_tuned_card')
+            return
+        self.ledger_seen_tuned_guids.add(guid)
+        self.ledger_tuned[owner][card_id] += 1
+
+    def _owner_for(self, guid, m, fallback=None):
+        """Resolve a card owner conservatively, without guessing from seat order."""
+        card = self.cards.get(guid)
+        if isinstance(card, dict) and card.get('controller_id') in (1, 2):
+            return card['controller_id']
+        if fallback in (1, 2):
+            return fallback
+        for seat, field in self.fields.items():
+            for name in ZONES.values():
+                if guid in field.get(name, {}).get('card_list', []):
+                    return seat
+            for zone in field.get('modify_zone_map', {}).values():
+                if isinstance(zone, dict) and guid in zone.get('card_list', []):
+                    return seat
+        return None
+
+    def _log_action(self, action_type, **fields):
+        entry = {'type': action_type, **fields}
+        self.action_history.append(entry)
+        return entry
 
     def apply(self, d, m):
         t = m['type']
         seat = m.get('controller_id')
-        f = self.fields.get(seat)
-        if t in ('new_card', 'card_update'):
-            c = m['card']
-            self.cards[c['guid']] = c
-        elif t == 'token_change':
+        if t == 'cost_revise':
+            if seat == self.raw['viewer']:
+                costs = m.get('cost_revise')
+                if isinstance(costs, dict):
+                    costs = dict(costs)
+                    for key, old in [('can_use_skill_id_list','FBKNLKEGPPD'),
+                                     ('can_use_hand_card_id_list','JNAKHOPOBMM'),
+                                     ('skill_costs','attack_cost_list')]:
+                        if key not in costs and old in costs:
+                            costs[key] = costs[old]
+                self.cost_revision = (dict(seq=self.seq, **{
+                    key: deepcopy(costs[key]) for key in (
+                        'skill_costs', 'play_card_cost_list', 'switch_costs',
+                        'select_on_stage_cost_list', 'is_can_attack',
+                        'reboot_dice_side_list','can_use_skill_id_list',
+                        'can_use_hand_card_id_list') if key in costs})
+                    if isinstance(costs, dict) else None)
+            return
+        if t in ('game_over', 'dice_roll', 'dice_reroll', 'phase_change', 'cost_dice'):
+            self.cost_revision = None
+        if t == 'new_card':
+            c = m.get('card')
+            if not isinstance(c, dict) or 'guid' not in c:
+                self.flags.add('missing_card_snapshot')
+                return
+            guid = _uint(c['guid'])
+            self.cards[guid] = dict(c)
+            return
+        if t == 'card_update':
+            c = m.get('card')
+            if not isinstance(c, dict) or 'guid' not in c:
+                self.flags.add('missing_card_snapshot')
+                return
+            guid = _uint(c['guid'])
+            previous = self.cards.get(guid)
+            if previous is None:
+                self.cards[guid] = dict(c)
+                return
+            # The captured card_update is not a lossless snapshot: an empty
+            # placeholder (id=0, is_show=false, empty token/skill lists) is
+            # emitted for a card leaving the hand or being replaced. Keep the
+            # identity and state we already know from the full new_card or
+            # earlier visible update; only explicit non-empty changes apply.
+            # This is what keeps the 5-card mulligan hand at 5 and does not
+            # erase public support/character identities when cards move.
+            if c.get('id', 0) != 0:
+                previous['id'] = c['id']
+            if 'controller_id' in c and c['controller_id'] in (1, 2):
+                previous['controller_id'] = c['controller_id']
+            if c.get('is_show') is True:
+                previous['is_show'] = True
+            for field in ('token_list', 'skill_id_list', 'skill_limits_list'):
+                if c.get(field):
+                    previous[field] = c[field]
+            return
+        if t == 'token_change':
             c = self.cards.get(m['card_guid'])
             if not c:
                 self.flags.add('missing_card')
                 return
-            k = m['token_type']
+            k = m.get('token_type')
             tokens = c.setdefault('token_list', [])
-            tokens[:] = [x for x in tokens if x['key'] != k]
+            previous = next((x['value'] for x in tokens if x['key'] == k), None)
             if 'after_raw' not in m or 'before_raw' not in m:
                 self.flags.add('partial_token_change')
                 return
-            previous = next((x['value'] for x in tokens if x['key'] == k), None)
             if previous is not None and previous != m['before_raw']:
                 self.flags.add('token_before_mismatch')
             tokens[:] = [x for x in tokens if x['key'] != k]
-            tokens.append(dict(key=k, value=m['after_raw']))
-        elif t == 'phase_change':
-            # In this export the transition 1 -> 2 is labelled after=1,before=2.
+            after = m.get('after_raw')
+            if after != 0 or k == 1:
+                tokens.append(dict(key=k, value=after))
+            return
+        if t == 'phase_change':
+            # Wire conversion in the sidecar already exposes logical phase
+            # values. Older synthetic rows may only contain before/after.
             phase = d['phase']
             old = phase['phase_type']
-            new = m['before'] if m['after'] == old else m['after']
-            if old not in (m['before'], m['after']):
+            if 'after' in m and 'before' in m:
+                before, after = m['before'], m['after']
+            else:
+                before, after = old, m.get('after')
+            if before != old:
                 self.flags.add('phase_mismatch')
+            new = after
             phase['phase_type'] = new
             if 'allow_controller_list' in m:
                 allowed = self._allowed_controllers(m['allow_controller_list'])
                 self.allowed_controllers = allowed
-                # Two allowed seats or an empty list means the protocol does
-                # not identify one decision owner. Clear any stale owner.
                 d['cur_controller_id'] = allowed[0] if len(allowed) == 1 else 0
             if new == 4 and old == 6:
-                if d['round'] == self.last_roll_round:
-                    d['round'] += 1
                 for side in self.fields.values():
                     side['is_passed'] = False
             if new == 4:
                 self.last_roll_round = d['round']
-        elif t == 'duel_data_change' and m.get('round'):
-            if m['round'] > d['round']:
+            if new == 5:
+                # A new action phase starts with the remaining dice state;
+                # never carry an old "spent everything" marker.
+                for side in self.fields.values():
+                    side.pop('_dice_spent_all', None)
+            return
+        if t == 'duel_data_change':
+            if m.get('round') and m['round'] > d['round']:
+                self.round_skills.clear()
+                d['round'] = m['round']
                 for side in self.fields.values():
                     side['is_passed'] = False
-            d['round'] = m['round']
-        elif t == 'update_controller':
+            return
+        if t == 'update_controller':
             allowed = self._allowed_controllers(m.get('allow_controller_list', []))
             self.allowed_controllers = allowed
-            # An empty allowed list means no seat may act now. Do not invent
-            # a player or use the removed controller_id field.
             d['cur_controller_id'] = allowed[0] if len(allowed) == 1 else 0
-        elif t == 'select_on_stage':
-            f['on_stage_character_guid'] = m['card_guid']
-        elif t == 'pass':
-            f['is_passed'] = True
-        elif t == 'game_over':
-            self.winner = m['winner']
+            return
+        if t == 'select_on_stage':
+            f = self.fields.get(seat)
+            guid = m.get('card_guid')
+            owner = self._owner_for(guid, m, seat)
+            if f is not None:
+                f['on_stage_character_guid'] = guid
+            if owner in self.fields and owner != seat:
+                # Some captured notifications use the actor's seat instead of
+                # the selected card's owner.
+                self.fields[owner]['on_stage_character_guid'] = guid
+            return
+        if t == 'pass':
+            f = self.fields.get(seat)
+            if f is not None:
+                f['is_passed'] = True
+            self._log_action('pass', controller_id=seat)
+            return
+        if t == 'game_over':
+            winner = m.get('winner')
+            self.winner = winner
             d['phase']['phase_type'] = 8
             self.end_reason = END_REASONS.get(m.get('reason'), 'unknown')
-        elif t in ('dice_roll', 'dice_reroll'):
-            faces = m.get('dice', [])
+            self._log_action('game_over', winner=winner, reason=m.get('reason'))
+            return
+        if t == 'dice_roll':
+            f = self.fields.get(seat)
+            faces = m.get('dice') or []
+            if f is None:
+                self.flags.add('missing_controller')
+                return
             if seat == self.raw['viewer']:
-                self.dice_slots[seat] = list(faces)
-                f['dice_side_list'] = list(faces)
+                self.dice_slots[seat] = [int(x) for x in faces if int(x) != 0]
+                f['dice_slots'] = list(self.dice_slots[seat])
+                f['dice_side_list'] = list(self.dice_slots[seat])
+                self.dice_complete[seat] = True
+                f['dice_count'] = len(self.dice_slots[seat])
             else:
-                # Opponent dice faces are not sent by the client. Keep only the
-                # count; arrays on the opponent are never inferred from count.
+                # Opponent dice faces are not delivered. A count is not a
+                # license to fill in faces, even if the count is authoritative.
                 self.dice_slots[seat] = []
+                f['dice_slots'] = []
                 f['dice_side_list'] = []
-            if t == 'dice_roll':
-                f['dice_count'] = m.get('dice_num', len(faces))
-            elif seat == self.raw['viewer']:
-                f['dice_count'] = len(faces)
-        elif t == 'cost_dice':
-            indices = set(m.get('selected', []))
+                self.dice_complete[seat] = False
+                f['dice_count'] = int(m.get('dice_num', f.get('dice_count', 0)))
+            return
+        if t == 'dice_reroll':
+            f = self.fields.get(seat)
+            if f is None:
+                self.flags.add('missing_controller')
+                return
             if seat == self.raw['viewer']:
-                slots = self.dice_slots.setdefault(seat, list(f.get('dice_side_list', [])))
-                if not indices.issubset(range(len(slots))):
+                faces = [int(x) for x in (m.get('dice') or [])]
+                # Protocol field 8 carries every die's face in display order;
+                # select_dice_index_list identifies the rerolled client slots.
+                # Do not reorder by selected[]: it is a subset and is sorted in
+                # a different order from the displayed dice list.
+                self.dice_slots[seat] = faces
+                f['dice_slots'] = list(faces)
+                self.dice_complete[seat] = True
+                f['dice_side_list'] = list(faces)
+                f['dice_count'] = len(faces)
+            else:
+                self.dice_slots[seat] = []
+                f['dice_slots'] = []
+                self.dice_complete[seat] = False
+                f['dice_side_list'] = []
+            return
+        if t == 'cost_dice':
+            f = self.fields.get(seat)
+            if f is None:
+                self.flags.add('missing_controller')
+                return
+            selected = m.get('selected', [])
+            if not isinstance(selected, list) or any(type(x) is not int or x < 0 for x in selected):
+                self.flags.add('invalid_dice_slot')
+                return
+            if seat == self.raw['viewer']:
+                slots = self.dice_slots.setdefault(seat, [])
+                # This field is client slot numbers, not compact-array indices.
+                actual = {index for index in selected if 0 <= index < len(slots)}
+                if len(actual) != len(selected) or any(not slots[i] for i in selected if 0 <= i < len(slots)):
                     self.flags.add('dice_indices_unverified')
-                for index in indices:
-                    if 0 <= index < len(slots):
-                        slots[index] = 0
+                for index in actual:
+                    slots[index] = 0
                 f['dice_side_list'] = [face for face in slots if face]
                 f['dice_count'] = len(f['dice_side_list'])
+                f['dice_slots'] = list(slots)
             else:
-                f['dice_count'] = max(0, int(f.get('dice_count', 0)) - len(indices))
-        elif t == 'add_dice':
+                # For the opponent only the count is known. The selected list
+                # is absent in the normal player view; if it is present, the
+                # count decrease is still enough and faces remain unknown.
+                current = int(f.get('dice_count', 0))
+                f['dice_count'] = max(0, current - len(selected)) if selected else current
+                f['dice_side_list'] = []
+                f['dice_slots'] = []
+                self.dice_complete[seat] = False
+            return
+        if t == 'add_dice':
             self._apply_add_dice(m)
-        elif t == 'modify_add':
+            return
+        if t == 'modify_add':
             self._apply_modify_add(m)
-        elif t == 'modify_remove':
+            return
+        if t == 'modify_remove':
             self._apply_modify_remove(m)
-        elif t == 'use_legend':
+            return
+        if t == 'use_legend':
             self._apply_use_legend(m)
-        elif t == 'field_update':
+            return
+        if t == 'field_update':
             self._apply_field_update(m)
-        elif t in ('move_card', 'add_cards', 'remove_cards'):
-            for guid in m['guids']:
-                # Zone 2 on removal can refer to a card already in hand.
-                for name in ZONES.values():
-                    cards = f.setdefault(name, {'card_list': []})['card_list']
-                    if guid in cards:
-                        cards.remove(guid)
-                target = m['to'] if t == 'move_card' else m.get('zone')
-                if t == 'move_card':
-                    # Zone 1 is the deck and zone 2 is the hand. Drawing a
-                    # card therefore decreases the remaining deck count.
-                    f['deck_card_num'] += int(target == 1) - int(m['from'] == 1)
-                if t != 'remove_cards' and target in ZONES:
-                    f[ZONES[target]]['card_list'].append(guid)
-                elif target not in (1, 2) and target not in ZONES:
-                    self.flags.add('unknown_zone')
-        elif t == 'char_die' and m['card_guid'] in self.cards:
-            tokens = self.cards[m['card_guid']].setdefault('token_list', [])
-            tokens[:] = [x for x in tokens if x['key'] != 1]
-            tokens.append(dict(key=1, value=0))
-        elif t == 'unknown':
+            return
+        if t == 'skill_limits_change':
+            for change in m.get('card_limits_change_list', []):
+                guid = change.get('card_guid')
+                card = self.cards.get(guid)
+                if card is None:
+                    self.flags.add('missing_skill_limit_card')
+                    continue
+                card['skill_limits_list'] = change.get('skill_limits_list', [])
+            return
+        if t == 'use_skill':
+            self._log_action('use_skill', controller_id=self._owner_for(m.get('card_guid'), m),
+                             card_guid=m.get('card_guid'), skill_id=m.get('skill_id'))
+            return
+        if t == 'use_skill_end':
+            owner = self._owner_for(m.get('card_guid'), m)
+            if owner == self.raw['viewer'] and m.get('skill_id'):
+                self.round_skills.add(m['skill_id'])
+            self._log_action('use_skill_end', controller_id=owner,
+                             card_guid=m.get('card_guid'), skill_id=m.get('skill_id'))
+            return
+        if t == 'skill_result':
+            self.skill_results.append(dict(m))
+            self._log_action('skill_result', skill_id=m.get('skill_id'),
+                             before_hp=m.get('before_hp'), damage=m.get('damage'))
+            return
+        if t in ('move_card', 'add_cards', 'remove_cards'):
+            self._apply_zone_change(m)
+            return
+        if t == 'char_die':
+            c = self.cards.get(m.get('card_guid'))
+            if c is not None:
+                tokens = c.setdefault('token_list', [])
+                tokens[:] = [x for x in tokens if x['key'] != 1]
+                tokens.append(dict(key=1, value=0))
+            return
+        if t in ('op_timer', 'phase_continue', 'client_perform',
+                 'reaction_begin', 'reaction_end', 'discover_end', 'duel_data_change'):
+            return
+        if t.startswith('partial_') or t == 'unknown':
             self.flags.add('partial_' + t)
-        elif t not in ('op_timer','phase_continue','client_perform','use_skill',
-                       'use_skill_end','skill_result','cost_revise','reaction_begin',
-                       'reaction_end','discover_end','duel_data_change'):
-            self.flags.add('unsupported_event')
+            return
+        # Keep a marker for events this reducer does not model yet, without
+        # pretending they changed the board.
+        self.flags.add('unsupported_' + t)
 
+    def _apply_zone_change(self, m):
+        t = m['type']
+        guids = m.get('guids', [])
+        if not isinstance(guids, list):
+            self.flags.add('invalid_zone_move')
+            return
+        # The sidecar normalises MoveCard to logical source (`from`) and
+        # destination (`to`). add_cards/remove_cards carry `zone` instead.
+        target = m.get('to') if t == 'move_card' else m.get('zone')
+        if t == 'move_card':
+            source = m.get('from')
+            if target not in (1, 2, *ZONES) or source not in (1, 2, *ZONES):
+                self.flags.add('unknown_zone')
+                return
+        elif target not in (1, 2, *ZONES):
+            self.flags.add('unknown_zone')
+            return
+        for raw_guid in guids:
+            guid = _uint(raw_guid)
+            owner = self._owner_for(guid, m, m.get('controller_id'))
+            if owner not in self.fields:
+                self.flags.add('missing_zone_owner')
+                continue
+            f = self.fields[owner]
+            was_in_hand = guid in f.get('hand_zone', {}).get('card_list', [])
+            source_zone = m.get('from') if t == 'move_card' else m.get('zone')
+            # Only a shown card leaving this seat's hand for a public zone is
+            # evidence of a play. Zone copies and repeated notifications for
+            # one GUID are deduplicated by _record_played.
+            if (t in ('remove_cards', 'move_card') and was_in_hand and
+                    source_zone == 2 and m.get('reason') == 6):
+                # Do not record immediately.  The same pack may add this GUID
+                # to modify_zone_map afterwards, which means it was equipped.
+                self._pending_hand_leaves.append((owner, guid))
+            # Remove from all ordinary zones first. The authoritative source
+            # may be omitted from a partial notification, so this is the only
+            # safe way to keep counts single-valued.
+            for name in ZONES.values():
+                cards = f.setdefault(name, {'card_list': []})['card_list']
+                if guid in cards:
+                    cards.remove(guid)
+            if t == 'move_card':
+                # Zone 1 is the deck. Drawing from it reduces the remaining
+                # deck count; returning to it increases it.
+                if target == 1 or source == 1:
+                    f['deck_card_num'] = max(0, int(f.get('deck_card_num', 0))
+                                             + int(target == 1) - int(source == 1))
+            if t != 'remove_cards' and target in ZONES:
+                cards = f[ZONES[target]]['card_list']
+                position = m.get('pos')
+                if isinstance(position, int) and 0 <= position <= len(cards):
+                    cards.insert(position, guid)
+                elif guid not in cards:
+                    cards.append(guid)
+            if t == 'remove_cards' and m.get('reason') == 5 and owner == self.raw.get('viewer'):
+                if was_in_hand and source_zone == 2:
+                    self._record_tuned(owner, guid)
+            # GCGReason_EFFECT (1) is used for draws, mulligans, generation
+            # and ordinary moves. It is not evidence of a discard. Keep the
+            # discard channel explicitly unknown until a reliable notification
+            # is observed; never put a guess into the training ledger.
+            if owner == self.raw.get('viewer'):
+                self._refresh_hand_reveals(owner)
+        return
+
+    def _finalize_pending_plays(self):
+        """Classify hand removals after the entire message pack is applied.
+
+        Equipment and character-attached cards are represented in
+        ``modify_zone_map`` rather than a normal public zone.  They must stay
+        out of the ordinary played-card ledger.  A card that is no longer in
+        hand and is not attached is safe to count as a public play if its
+        identity was shown by the client.
+        """
+        pending = self._pending_hand_leaves
+        self._pending_hand_leaves = []
+        seen = set()
+        for owner, guid in pending:
+            key = (owner, guid)
+            if key in seen or guid in self.ledger_seen_played_guids:
+                continue
+            seen.add(key)
+            field = self.fields.get(owner, {})
+            attached = any(
+                isinstance(zone, dict) and guid in zone.get('card_list', [])
+                for zone in field.get('modify_zone_map', {}).values()
+            )
+            if attached:
+                continue
+            if guid in field.get('hand_zone', {}).get('card_list', []):
+                continue
+            self._record_played(owner, guid)
+
+    def _apply_use_legend(self, m):
+        controller = m.get('controller_id')
+        if controller not in (1, 2):
+            self.flags.add('missing_legend_controller')
+            return
+        # UseLegend is an action notification, not a card-visibility update.
+        # The boolean at this wire field is not used to infer a hidden card.
+        if m.get('PNDDMELCMDD'):
+            self.legend_used[controller] = True
+        elif 'PNDDMELCMDD' not in m:
+            self.flags.add('partial_use_legend')
+
+    # The following methods keep the earlier geometric attachment logic while
+    # using the new conservative owner resolution.
     def _allowed_controllers(self, pairs):
         """Decode Uint32Pair(key=seat, value=1 allowed). Never infer a seat."""
         if not isinstance(pairs, list):
@@ -329,16 +797,6 @@ class Board:
                 items.remove(guid)
         zone['card_list'] = items
         self.attachments[(controller, str(owner_guid))] = items
-
-    def _apply_use_legend(self, m):
-        # The event only reports the legend action. The card's visibility is
-        # owned by authoritative card_update/new_card events; do not set
-        # is_show from the action, whose boolean meaning is not yet identified.
-        controller = m.get('controller_id')
-        if controller not in (1, 2):
-            self.flags.add('missing_legend_controller')
-        if 'PNDDMELCMDD' not in m:
-            self.flags.add('partial_use_legend')
 
     def _apply_field_update(self, m):
         seat = m.get('controller_id')

@@ -1,15 +1,13 @@
-"""Convert GGScanner GCG JSON messages into the live model input stream.
+"""Follow the GGScanner GCG stream and emit player-visible states.
 
-The GGScanner capture process writes one decoded GCG message per JSONL line.
-This bridge validates the capture format, projects each message through the
-player-visible input layer, and appends both records atomically enough for a
-long-running reader to follow the files.
+The capture sidecar writes one initial ``GCGAskDuelRsp`` snapshot followed by
+``gcg-message-pack-v1`` incremental rows. A complete snapshot can also be a
+``gcg-raw-v1`` record. Each row is applied to a private :class:`Board`; the
+board is published only after the complete row (all message packs in that
+row) has been applied.
 
 Usage:
-    python -m arena.gcg_live snapshots.jsonl context.jsonl visible.jsonl
-
-``snapshots.jsonl`` may contain object-wrapped ``GCGAskDuelRsp`` messages.
-The bridge also accepts already valid ``gcg-raw-v1`` lines.
+    python -m arena.gcg_live player-snapshots.jsonl context.jsonl visible.jsonl
 """
 from __future__ import annotations
 
@@ -18,9 +16,12 @@ import json
 import threading
 import time
 from pathlib import Path
-from typing import TextIO
+from typing import TYPE_CHECKING, TextIO
 
 from .protocol_input import context, model_input
+
+if TYPE_CHECKING:
+    from .gcg_service import Board
 
 
 def _uint(value: object) -> int:
@@ -60,6 +61,22 @@ def convert(record: dict) -> tuple[dict, dict, dict]:
     return raw, visible_context, visible
 
 
+def stream_record(board: Board, record: dict) -> tuple[dict, dict, dict]:
+    """Apply one capture row (full snapshot or incremental pack).
+
+    Returns ``(raw, visible_context, visible_model_input)`` after the complete
+    row. A stale/duplicate sequence number raises ValueError so a caller does
+    not silently publish a state from another game.
+    """
+    state = board.feed(record)
+    if state is None:
+        raise ValueError("stale or duplicate GCG sequence")
+    raw = board.raw
+    visible_context = context(raw)
+    visible = state["visible"]
+    return raw, visible_context, visible
+
+
 def _append(stream: TextIO, value: dict) -> None:
     stream.write(json.dumps(value, ensure_ascii=False, separators=(",", ":")) + "\n")
     stream.flush()
@@ -83,6 +100,8 @@ def run(
     context_path.parent.mkdir(parents=True, exist_ok=True)
     visible_path.parent.mkdir(parents=True, exist_ok=True)
     offset = 0
+    from .gcg_service import Board
+    board = Board()
     with (
         source.open("r", encoding="utf-8-sig") as incoming,
         context_path.open("a", encoding="utf-8") as context_output,
@@ -101,9 +120,19 @@ def run(
             if not line.strip():
                 continue
             try:
-                raw, visible_context, visible = convert(json.loads(line))
+                raw, visible_context, visible = stream_record(board, json.loads(line))
             except (json.JSONDecodeError, KeyError, TypeError, ValueError) as error:
-                raise ValueError(f"invalid GCG snapshot at byte {offset}: {error}") from None
+                # A new full snapshot starts a new game. Anything else is
+                # reported with its byte offset; the next snapshot can recover.
+                parsed = None
+                try:
+                    parsed = json.loads(line)
+                except (TypeError, ValueError):
+                    pass
+                if isinstance(parsed, dict) and "duel" in parsed:
+                    board = Board()
+                    raise ValueError(f"invalid GCG snapshot at byte {offset}: {error}") from None
+                raise ValueError(f"invalid GCG stream row at byte {offset}: {error}") from None
             _append(context_output, {"raw": raw, "context": visible_context})
             _append(visible_output, visible)
 

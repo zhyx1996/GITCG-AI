@@ -136,11 +136,29 @@ class Script:
         self.kind=kind
         self.accepted=False
         self.worker=subprocess.Popen(['node',str(ROOT/'worker.cjs'),str(DATA),kind,deck],
-                                      stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True,encoding='utf8')
+                                      stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True,encoding='utf8',
+                                      creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
     def close(self):
-        self.worker.stdin.close()
-        self.worker.wait(timeout=5)
-        self.worker.stdout.close()
+        # A VM timeout can leave the Node process wedged in the strategy call.
+        # Closing stdin is not enough: terminate it so a failed rollout cannot
+        # leak workers across retries or hold the match teardown for 5 seconds.
+        try:
+            self.worker.stdin.close()
+        except (BrokenPipeError, OSError, ValueError):
+            pass
+        try:
+            self.worker.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            self.worker.terminate()
+            try:
+                self.worker.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                self.worker.kill()
+                self.worker.wait(timeout=2)
+        try:
+            self.worker.stdout.close()
+        except (OSError, ValueError):
+            pass
     def choose(self,row):
         s=board(row)
         for i,mods in enumerate(row.get('own_modifiers',[])):

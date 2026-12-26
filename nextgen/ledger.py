@@ -11,7 +11,7 @@ from gitcg.proto import mutation_pb2 as mutation
 
 from .features import batch
 from .history import ENEMY, PLAY, public_events
-from .catalog import ASSETS, definitions
+from .catalog import ASSETS, definitions, HASH73
 
 
 @lru_cache(maxsize=1)
@@ -44,11 +44,11 @@ def card_records(snapshot):
         yield key, [side, *numbers, *special.get(key, [0]*4)]
 
 
-@lru_cache(maxsize=1)
-def skill_effects():
-    entries = definitions(ASSETS / "piovium.tar.gz")
-    if sha256(repr(sorted(entries.items())).encode()).hexdigest() != "0f4755dd662d4c1746deb4554a7369b78906ad00975a87594c872403bbf5ac0c":
-        raise ValueError("V2 expects the pinned 7.2 card definitions")
+@lru_cache(maxsize=2)
+def skill_effects(v73=False):
+    entries = definitions(ASSETS / ("piovium-7.3.tar.gz" if v73 else "piovium.tar.gz"))
+    if sha256(repr(sorted(entries.items())).encode()).hexdigest() != (HASH73 if v73 else "0f4755dd662d4c1746deb4554a7369b78906ad00975a87594c872403bbf5ac0c"):
+        raise ValueError("V2 expects the pinned card definitions")
     effects = {}
     for code, (text, numbers) in entries.items():
         if not numbers[2]:
@@ -135,7 +135,7 @@ def ledger_batch(rows, catalog, *, state_only=False, indexed=False):
     keep = torch.zeros(len(rows), size, dtype=torch.bool)
     flags = []
     effects = torch.zeros(len(rows), inputs["act"].size(1), 6)
-    table = skill_effects()
+    table = skill_effects(getattr(catalog,"rules",None) == "v7.3.0")
     for index, item in enumerate(snapshots):
         for position, action in enumerate(rows[index]["legal_actions"]):
             effect = table.get(action.get("action_id"))

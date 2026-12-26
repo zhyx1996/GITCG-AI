@@ -109,6 +109,42 @@ class PpoSuiteTest(unittest.TestCase):
         self.assertEqual(rows[0]["seat"], 0)
         self.assertEqual(rows[0]["retry"], 1)
 
+    def test_retryable_errors_survive_match_list_repr(self):
+        from .ppo_suite import retryable_engine_error
+        # Exact shape observed in Kaggle online-04 batch 23.
+        wrapped = RuntimeError(
+            "[\"{'error': 'Error: Script execution timed out after 3000ms', "
+            "'at': ['Error: Script execution timed out after 3000ms', "
+            "'    at Script.runInContext (node:vm:149:12)']}\""
+            ", (0, 'Selected dice doesn\\'t meet requirement:\\n"
+            "Required: {\\\"0\\\":2,\\\"5\\\":1}, selected: []\\n')]"
+        )
+        self.assertIn("Script execution timed out after 3000ms", str(wrapped))
+        self.assertIn("Selected dice doesn", str(wrapped))
+        result = retryable_engine_error(wrapped)
+        self.assertEqual(result, str(wrapped))
+        self.assertEqual(retryable_engine_error(RuntimeError("invalid int32: NaN")),
+                         "invalid int32: NaN")
+
+    def test_unknown_errors_are_not_swallowed(self):
+        from .ppo_suite import retryable_engine_error
+        for error in (RuntimeError("invalid action"), ValueError("ordinary bug"),
+                      RuntimeError("non-finite PPO loss"), RuntimeError("missing model file")):
+            self.assertIsNone(retryable_engine_error(error))
+
+    def test_worker_timeout_is_terminated_on_close(self):
+        import time
+        from unittest.mock import patch
+        from agents.adapters import Script
+        script = Script.__new__(Script)
+        script.worker = __import__('subprocess').Popen(
+            ['node', '-e', 'setInterval(()=>{},1000)'], stdin=__import__('subprocess').PIPE,
+            stdout=__import__('subprocess').PIPE, text=True)
+        started = time.monotonic()
+        script.close()
+        self.assertLess(time.monotonic() - started, 3.5)
+        self.assertIsNotNone(script.worker.poll())
+
     def test_rollout_recovers_known_simulator_errors(self):
         learner, rival = DECKS["iansan"], DECKS["raiden"]
         with patch("nextgen.ppo_suite.match",

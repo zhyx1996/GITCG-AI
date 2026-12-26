@@ -15,7 +15,7 @@ import time
 import zlib
 
 from bridge import require
-from arena.match import match
+from arena.match import match, RULES
 from arena.pool import DeckPool
 from .ppo_suite import (
     DECKS, EXPERTS, arrange_cards, plan_decks, retryable_engine_error,
@@ -147,7 +147,7 @@ def run(args):
         version=1, total=args.total, seed=DEFAULT_SEED,
         checkpoint="runs/v2-joint-01/best.pt",
         checkpoint_sha256=sha256(INIT.read_bytes()).hexdigest(),
-        rules="v7.2.0", sampling_top_p=1.0, preview_labels=True,
+        rules=RULES, sampling_top_p=1.0, preview_labels=True,
         pool=POOL_WEIGHTS, history=list(HISTORY),
         fields="visible decision rows, old_logp, outcome, preview_v1",
         updates="none during collection",
