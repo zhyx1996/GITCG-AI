@@ -14,6 +14,13 @@ HOSTS = {"data": "https://static-data.piovium.org/", "ui": "https://ui-assets.pi
 
 def adapt(code, port):
     base = f"http://127.0.0.1:{port}/assets/".encode()
+    # Piovium 0.23 discards actionState after RPC. Only patch the local
+    # hand renderer, never payment validation, action data or the opponent.
+    getter = b" : e.actionState?.realCosts.cards.get(t().id);"
+    if code.count(getter) != 1:
+        raise ValueError("Unexpected Piovium hand renderer")
+    code = code.replace(getter, b" : (e.actionState?.realCosts.cards.get(t().id) ?? pioviumQuotes.get(t().id)?.cost);")
+    code += b"\n" + Path(__file__).with_name("hand_quotes.js").read_bytes()
     return code.replace(HOSTS["ui"].encode(), base+b"ui/").replace(
         b"${this.apiUrl}/image/", base+b"data/api/v5/image/")
 

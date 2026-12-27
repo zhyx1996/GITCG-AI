@@ -43,6 +43,8 @@ def wire(msg):
 
 class Table:
     def __init__(self, output=Path("runs/human")):
+        from .recording import enabled
+        self.save = enabled()
         self.output = output
         self.id = token_hex(16)
         self.closed = Event()
@@ -119,6 +121,9 @@ class Table:
                                      record_order=True)
                 if self.closed.is_set():
                     return
+                if not self.save:
+                    self.events.put(dict(end=result["winner"],saved=False))
+                    return
                 folder = self.output / self.id
                 folder.mkdir(parents=True)
                 if preparation:
@@ -137,7 +142,7 @@ class Table:
                                           float(result["winner"] == p["seat"]))
                         out.write(json.dumps(row, ensure_ascii=False)+"\n")
                 (folder/"report.json").write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding="utf8")
-                self.events.put(dict(end=result["winner"]))
+                self.events.put(dict(end=result["winner"],saved=True))
         except Exception:
             if not self.closed.is_set():
                 traceback.print_exc()
@@ -185,7 +190,7 @@ def serve(port, checkpoint):
 
         def do_GET(self):
             if self.path == "/decks":
-                self.send_data("application/json",json.dumps(dict(decks=decks,lists=lists,model=selected().parent.name)).encode())
+                self.send_data("application/json",json.dumps(dict(decks=decks,lists=lists,recordingControl=True,model=selected().parent.name)).encode())
             elif self.path in static:
                 self.send_data(*static[self.path])
             elif self.path.startswith("/assets/") and (hit := image(self.path)):
@@ -210,7 +215,7 @@ def serve(port, checkpoint):
                             current.close()
                         current = t = Table()
                         Thread(target=t.run,args=(pair,selected()),daemon=True).start()
-                    result = dict(id=t.id)
+                    result = dict(id=t.id,saving=t.save)
                 else:
                     t = current
                     if not t or t.id != body["id"]:

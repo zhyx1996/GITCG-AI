@@ -15,7 +15,7 @@ ADDRESS = ("127.0.0.1", 18763)
 WAIT = "等待新的玩家视角快照"
 
 
-def suggestion(row, engine, names, selected=None):
+def suggestion(row, engine, names, selected=None, detail=None):
     import torch
     meta = row["_capture_meta"]
     # The opponent's dice count alone is the expected player view.
@@ -26,12 +26,22 @@ def suggestion(row, engine, names, selected=None):
         return "等待己方行动和可用候选"
     with torch.inference_mode():
         inputs = engine.policy.batch_inputs([row], engine.catalog)
-        scores = engine.policy(**{k: v.to(engine.device) for k, v in inputs.items()})[0][0][:len(actions)]
+        output = engine.policy(**{k: v.to(engine.device) for k, v in inputs.items()})
+        scores = output[0][0][:len(actions)]
         if not torch.isfinite(scores).all():
             return "评分异常，暂停建议"
         action = actions[scores.argmax().item()]
     if selected is not None:
         selected.append(action)
+    if detail is not None:
+        detail["top"] = [describe(actions[i], row, names) for i in scores.argsort(descending=True,stable=True)[:3].tolist()]
+        if len(output)>1 and output[1] is not None and torch.isfinite(output[1][0]):
+            detail["value"] = float(output[1][0].sigmoid())
+    label = describe(action, row, names)
+    return f"第{meta['round']}回合 #{meta['seq']} 建议（候选不完整） {label}"
+
+
+def describe(action, row, names):
     refs = {e["ref"]: str(e.get("card_id", "")) for e in row["entities"]}
 
     def name(key):
@@ -47,7 +57,7 @@ def suggestion(row, engine, names, selected=None):
     for target in [action.get("target"), *action.get("extra_targets", [])]:
         if target:
             label += " → " + name(refs.get(target, target))
-    return f"第{meta['round']}回合 #{meta['seq']} 建议（候选不完整） {label}"
+    return label
 
 
 class Reader:
@@ -57,7 +67,9 @@ class Reader:
         self.identity, self.offset = self.position()
         self.message = WAIT
         self.updated = 0
+        self.detail = {}
         self.execution = None
+        self.archive = None
 
     def position(self):
         try:
@@ -71,9 +83,11 @@ class Reader:
         if identity != self.identity or size < self.offset:
             if self.execution and self.board is not None:
                 self.execution.stopped=True
+            self.detail = {}
             self.identity, self.offset, self.board, self.message = identity, 0, None, WAIT
         if identity is None or size == self.offset:
             if self.message != WAIT and time.monotonic() - self.updated > 20:
+                self.detail = {}
                 return "数据暂未更新，等待新消息"
             return self.message
         state = None
@@ -93,7 +107,11 @@ class Reader:
                         if self.execution:
                             self.execution.reset(self.board)
                     if self.board is not None:
+                        if self.archive:
+                            self.archive.record("before",self.board,data)
                         update = self.board.feed(data)
+                        if self.archive:
+                            self.archive.record("after",update)
                         if self.execution:
                             self.execution.offer = None
                             if update:
@@ -102,18 +120,20 @@ class Reader:
                 except (ValueError, KeyError, TypeError, IndexError, AttributeError):
                     if self.execution:
                         self.execution.stopped=True
+                    self.detail = {}
                     self.board = state = None
                     self.message = WAIT
         if state:
             self.message = WAIT
             self.updated = time.monotonic()
+            self.detail = dict(board=state["visible"], seq=state["seq"])
             if state["winner"] is not None:
                 self.board = None
                 self.message = "本局结束"
             else:
                 row = model_row(self.board, state, self.rules)
                 selected = []
-                self.message = suggestion(row, self.engine, self.names, selected)
+                self.message = suggestion(row, self.engine, self.names, selected, self.detail)
                 if self.execution:
                     self.execution.publish(row, selected[0] if selected else None)
                     if not self.execution.current() and not self.execution.pending:
@@ -130,7 +150,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(404)
             return
         x = getattr(self.server, "execution", None)
-        self.reply(dict(message=self.server.message, decision_ready=False,
+        self.reply(dict(record_error=self.server.reader.archive.error, execution=x is not None, detail=self.server.reader.detail, model=self.server.model, message=self.server.message, decision_ready=False,
                         command=x.current() if x else None, confirmed=x.confirmed if x else None,
                         pending=x.pending[0]["id"] if x and x.pending else None,
                         seq=x.board.seq if x and x.board else None,
@@ -190,6 +210,10 @@ def main():
         server.timeout = .25
         server.message = WAIT
         reader = Reader(args.source, rules, None, json.loads(Path("teacher/cards.json").read_bytes()))
+        from .recording import GameArchive
+        reader.archive = GameArchive(rules,args.execute_pve)
+        server.reader = reader
+        server.model = checkpoint.parent.name + "/" + checkpoint.name
         if args.execute_pve:
             from .bgi_execution import Execution
             server.reader = reader
@@ -206,6 +230,7 @@ def main():
             except Exception as exc:
                 if reader.execution:
                     reader.execution.stopped=True
+                reader.detail = {}
                 reader.board = None
                 reader.message = WAIT
                 msg = "读取失败，等待下一局 " + type(exc).__name__

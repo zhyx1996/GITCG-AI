@@ -18,7 +18,7 @@ details div{padding:8px;background:#11212d;border-radius:8px}
 <details id="theirs"><summary></summary><div></div></details>
 <p id="info">正在加载卡组…</p>
 <section><button id="swap">交换卡组</button><button id="go" disabled>开始对战</button></section></main>
-<div id="game" hidden><header><span id="status"></span><details id="roll" hidden><summary></summary><div></div></details><div><button id="full">全屏</button> <button id="back">返回选牌</button></div></header><article></article></div>
+<div id="game" hidden><header><span id="status"></span><small id="quotes" hidden>手牌费用 · 上次行动时</small><details id="roll" hidden><summary></summary><div></div></details><div><button id="full">全屏</button> <button id="back">返回选牌</button></div></header><article></article></div>
 <script type="module">
 const $=s=>document.querySelector(s), me=$('#me'), bot=$('#bot'), go=$('#go'), info=$('#info'), status=$('#status')
 const post=async(path,data)=>{const res=await fetch('/'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)})
@@ -36,10 +36,10 @@ function showLists(){
  }
 }
 me.onchange=bot.onchange=showLists;showLists()
-info.textContent=model+'　·　你在下方，模型在上方。完整对局自动保存到本机，退出本局不入库。'
+info.textContent=model+'　·　你在下方，模型在上方。按助手的记录设置保存完整对局，退出本局不入库。'
 $('#swap').onclick=()=>{[me.value,bot.value]=[bot.value,me.value];showLists()}
 $('#full').onclick=()=>document.fullscreenElement?document.exitFullscreen():$('#game').requestFullscreen()
-const {createClient}=await import('/ui.js')
+const {createClient,updateHandQuotes}=await import('/ui.js')
 go.disabled=false
 go.onclick=async()=>{
  go.disabled=true
@@ -74,10 +74,15 @@ go.onclick=async()=>{
       log.push((blessing?'绽放祝佑':'效果转骰')+'　'+faces(v.dice))
      }
     }
+    $('#quotes').hidden=!updateHandQuotes(state)
     io.notify(e.notify)
    }
    if(e.rpc){
     const kind=e.rpc.request.$case
+    if(kind==='action'){
+     updateHandQuotes(null,e.rpc.request.value.action)
+     $('#quotes').hidden=true
+    }
     if(kind==='rerollDice'){tracking=true;converted=false;log=['重投之前　'+faces(dice)]}
     else if(kind==='action')tracking=false
     if(log.length)receipt()
@@ -88,7 +93,7 @@ go.onclick=async()=>{
     await post('answer',{id,serial:e.serial,...reply})
     status.textContent='正在结算　·　'+model
    }
-   if('end' in e){done=true;status.textContent='本局已保存 · '+id.slice(0,8)}
+   if('end' in e){done=true;status.textContent=e.saved===false?'本局结束 · 未开启记录':'本局已保存 · '+id.slice(0,8)}
   }
  }catch(err){console.error(err);status.textContent=info.textContent=err.message;go.disabled=false}
 }

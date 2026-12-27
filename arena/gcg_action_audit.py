@@ -38,7 +38,7 @@ def match_action(board, row, pack):
     hits = [a for a in row['legal_actions'] if identifiable
             and all(a.get(k)==v for k,v in expected.items())
             and (face is None or a['features'].get('payment_'+face))]
-    return dict(before=board.seq, expected=expected, identifiable=identifiable,
+    return dict(index=row["legal_actions"].index(hits[0]) if len(hits)==1 else None, before=board.seq, expected=expected, identifiable=identifiable,
                 matches=len(hits), paid=paid, payment_match=None if paid is None else
                 any(a['features']['payment_count']==paid for a in hits))
 

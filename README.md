@@ -2,6 +2,26 @@
 
 基于 [Piovium](https://github.com/piovium/genius-invokation) 的七圣召唤 AI 实验项目。可以让不同策略自动对战、通过 MCP 让 Agent 当牌手，也可以训练 Transformer 并回放对局。
 
+## 七圣助手
+
+Windows 已配置项目虚拟环境后，双击 [七圣助手.cmd](七圣助手.cmd) 打开本地面板。优先用 Edge 应用窗口，缺少 Edge 时使用默认浏览器。面板只监听本机随机端口。对战大厅连接 8799，实时建议连接 18763。推理需要另外准备权重和卡面缓存。实时建议读取已有采集服务写入的玩家快照，面板不启动采集器，也不安装 BetterGI 脚本。
+
+训练实验页读取本机的 `runs/bge-formal01`、`runs/v3-warm-full01` 和 `runs/v3-online-full01`。复现实验需要原始 Multi-01 对局、对应版本资产和 CUDA。第一条训练命令要求输出目录尚不存在，第二条评测命令支持从已有对局继续。
+
+```powershell
+$env:GITCG_RULES = "v7.3.0"
+python -m nextgen.bge_pilot runs/v2-multi-01 runs/bge-formal01 --compare
+python -m nextgen.bge_matches runs/bge-formal01
+```
+
+三组共享划分和采样，每轮每个有样本的训练定义抽一个局面。实战固定 V2 Multi-01 Last，只替换文本向量。按牌表 ID 排除本轮训练出现的牌表，角色组合可以重复。配对差值和按种子重采样的区间写入 `paired.json`。
+
+## 本地对局素材
+
+助手的「对局记录」页默认开启自动保存，下局生效。开关仅影响以下归档，不控制外部数据源。模拟器完整对局保存在 `runs/human`，包括双方决策、起手选择和洗牌记录。运行建议服务后，从新开局的已解码快照开始，游戏局势写入 `runs/game-records`。中断局仅保留可见局势。完整局的动作按行动前候选和实际事件对齐，候选集可能不全，唯一匹配也需要抽查。
+
+运行 `python -m arena.recording` 将当前可用素材导出为 `runs/training-material/local-*.jsonl`。每份是全量导出，请勿重复拼接。默认仅保留模拟器人类和游戏建议模式下有多个候选的普通决策，包括胜局和败局。建议模式可能受模型提示影响。训练前按对局分组划分验证集，不要将同一局拆开。
+
 ## 跑一局
 
 使用 Python 3.11。以下命令在仓库根目录执行，示例使用两个本地策略，无需 API 密钥或训练权重。
