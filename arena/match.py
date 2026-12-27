@@ -86,6 +86,10 @@ class Player(Seat):
 
     def on_choose_active(self,req):
         bot=self.run.bots[self.seat]
+        if isinstance(bot,Inference) and bot.preparation_enabled:
+            from .preparation import decide
+            phase = "forced_switch" if self.past else "choose_active"
+            return ChooseActiveResponse(active_character_id=decide(self,bot,phase,req.candidate_ids))
         if isinstance(bot,OpenShen):
             return ChooseActiveResponse(active_character_id=bot.active(self.latest.player[self.seat],req.candidate_ids))
         if self.run.decks[self.seat]=='consecrated' and not self.past:
@@ -100,6 +104,9 @@ class Player(Seat):
 
     def on_switch_hands(self,req):
         b=self.run.bots[self.seat]
+        if isinstance(b,Inference) and b.preparation_enabled:
+            from .preparation import decide
+            return SwitchHandsResponse(removed_hand_ids=decide(self,b,"mulligan"))
         if isinstance(b,OpenShen):return SwitchHandsResponse(removed_hand_ids=b.redraw(self.latest.player[self.seat].hand_card))
         if self.run.names[self.seat]=='expert':
             hand=self.latest.player[self.seat].hand_card
@@ -113,15 +120,42 @@ class Player(Seat):
         toss={t['toss']['cardDefId'] for t in b.opening['mulligan'] if 'cardDefId' in t.get('toss',{}) and not t.get('when')}
         return SwitchHandsResponse(removed_hand_ids=[c.id for c in cards if c.definition_id in toss])
 
+    def choice_bot(self):
+        bot = self.run.bots[self.seat]
+        if isinstance(bot, Inference) and (bot.preparation_enabled or self.run.interactive):
+            return bot
+
+    def on_select_card(self, req):
+        from gitcg import SelectCardResponse
+        from .preparation import decide
+        bot = self.choice_bot()
+        if bot is None:
+            return super().on_select_card(req)
+        return SelectCardResponse(selected_definition_id=decide(
+            self, bot, "select_card", req.candidate_definition_ids))
+
+    def on_select_option(self, req):
+        from gitcg import SelectOptionResponse
+        from .preparation import decide
+        bot = self.choice_bot()
+        if bot is None:
+            return super().on_select_option(req)
+        return SelectOptionResponse(selected_index=decide(self, bot, "select_option", req))
+
     def on_reroll_dice(self,req):
-        response=self.pick_dice(req)
+        bot=self.run.bots[self.seat]
+        if isinstance(bot,Inference) and bot.preparation_enabled:
+            from .preparation import decide
+            response=RerollDiceResponse(dice_to_reroll=decide(self,bot,"roll"))
+        else:
+            response=self.pick_dice(req)
         if self.run.recorder is not None:
             self.run.recorder.rerolls[self.seat].append(list(response.dice_to_reroll))
         return response
 
     def pick_dice(self,req):
         b=self.run.bots[self.seat]
-        if isinstance(b,OpenShen):return RerollDiceResponse(dice_to_reroll=b.reroll(self.latest.player[self.seat]))
+        if isinstance(b,OpenShen) or (isinstance(b,Inference) and self.run.interactive):return RerollDiceResponse(dice_to_reroll=OpenShen.reroll(self.latest.player[self.seat]))
         if self.run.names[self.seat]=='expert':
             dice=self.latest.player[self.seat].dice
             try:
@@ -141,6 +175,8 @@ class Match(Run):
         moves=row['legal_actions']
         if len(moves)==1:i,reason=0,'forced'
         elif kind=='rule':i,reason=rule(moves),'rule'
+        elif kind=='human':
+            i,reason=bot.choice,'human'
         elif kind=='agent':
             i=bot(row,events,flags,meta,self.cards)
             reason='agent'
@@ -178,7 +214,9 @@ def frame(row,meta,move):
     if verb=='switch':label+=' · '+s['characters'][int(move['target'].split('/')[-1])]['name']
     return dict(seat=seat,teams=teams,label=label,round=s['round'],step=meta['step'],cost=move['features']['dice_cost'])
 
-def match(names,decks,seed,out,api=None,checkpoint=None,*,headless=False,selfplay=False,learner=None,rival=None,strategies=None,controller=None,no_shuffle=False,full_policy=False,preview_labels=False,duel_weights=None):
+def match(names,decks,seed,out,api=None,checkpoint=None,*,headless=False,selfplay=False,learner=None,rival=None,strategies=None,controller=None,no_shuffle=False,full_policy=False,preview_labels=False,duel_weights=None,human=None,preparation_out=None,record_order=False):
+    if human is not None and (not headless or names != ["human", "transformer"] or not checkpoint):
+        raise ValueError("human play requires a local Transformer checkpoint")
     if duel_weights is not None:
         if (names != ['transformer']*2 or not headless or learner is not None or selfplay
                 or checkpoint or rival or len(duel_weights)!=2 or not all(duel_weights)):
@@ -205,6 +243,7 @@ def match(names,decks,seed,out,api=None,checkpoint=None,*,headless=False,selfpla
         else:args,client=arguments([]),None
         args.exclude=[]
         run=Match(args,out,client)
+        run.interactive = human is not None or controller is not None
         run.preview_labels = preview_labels
         run.starting_cards = [tuple(sorted(deck["cards"])) for deck in decks]
         if client and args.reference_budget:
@@ -214,7 +253,9 @@ def match(names,decks,seed,out,api=None,checkpoint=None,*,headless=False,selfpla
         run.decks=[d["id"] for d in decks]
         run.frames,run.names,run.bots,run.counts=[],names,[],[Counter(),Counter()]
         for n,d in zip(names,decks,strict=True):
-            if n=='agent':
+            if n=='human' and human is not None:
+                b=human
+            elif n=='agent':
                 b=controller
             elif n not in KINDS:raise ValueError(n)
             elif n in ('expert','dstcg'):
@@ -238,28 +279,50 @@ def match(names,decks,seed,out,api=None,checkpoint=None,*,headless=False,selfpla
                 b=BetterGIStrategyBot(load_strategies()[strategies[len(run.bots)]])
             else:b=None
             run.bots.append(b)
+        initial_order=None
+        if record_order:
+            shuffle=random.Random(seed)
+            initial_order=[]
+            for deck in decks:
+                order=list(deck["cards"])
+                shuffle.shuffle(order)
+                initial_order.append(order)
+            decks=[{**deck,"cards":order} for deck,order in zip(decks,initial_order)]
         cp=CreateParam(*(DeckPool.to_deck(d) for d in decks),version=RULES)
-        # Piovium 7.2 shuffles the initial piles with Math.random instead of the
-        # seeded state RNG. Evaluation disables only that shuffle so the state
-        # seed and deterministic policies reproduce the complete game.
-        if no_shuffle:
+        # Piovium shuffles initial piles with Math.random instead of the seeded
+        # state RNG. Disable that shuffle when reproducible order is requested.
+        if no_shuffle or record_order:
             cp.set_attr(low_level.ATTR_CREATEPARAM_NO_SHUFFLE_0,1)
             cp.set_attr(low_level.ATTR_CREATEPARAM_NO_SHUFFLE_1,1)
         cp.set_attr(low_level.ATTR_STATE_CONFIG_RANDOM_SEED,seed)
         game=Game(create_param=cp)
+        run.preparation=[]
         errors,pending=[],[]
         players=[Player(i,errors,run,'match',True,pending) for i in range(2)]
+        if human is not None:
+            human.recorder = players[0]
+            players[0] = human
         for i,p in enumerate(players):game.set_player(i,p)
         run.recorder=None if headless else Recorder()
         run.viewer,run.snapshots=players[0],[]
         game.start()
         for _ in range(1024):
+            if human is not None and human.closed.is_set():raise InterruptedError()
             if errors or not game.is_running():break
             game.step()
         if errors:raise RuntimeError(errors)
         if game.status()!=GameStatus.FINISHED:raise RuntimeError('game did not finish')
         report=dict(agents=names,decks=[d['id'] for d in decks],seed=seed,rules=RULES,
                     winner=game.winner(),rounds=game.round_number(),steps=len(pending),methods=run.counts)
+        if initial_order is not None:
+            report['initial_order']=initial_order
+        if run.preparation:
+            for item in run.preparation:
+                item["outcome"] = .5 if game.winner() is None else float(item["provenance"]["seat"]==game.winner())
+            if preparation_out is not None:
+                preparation_out.extend(run.preparation)
+            if not headless:
+                (out/"preparation.jsonl").write_text("".join(compact(r)+"\n" for r in run.preparation),"utf8")
         if headless:return report,pending
         (out/'report.json').write_text(compact(report),'utf8')
         (out/'decisions.jsonl').write_text(''.join(compact(r)+'\n' for r in pending),'utf8')

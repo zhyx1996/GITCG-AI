@@ -8,7 +8,7 @@ import random
 import torch
 from torch.nn import functional as F
 
-from model import Config, EntityPolicy, SCHEMA_VERSION, collect_vocab, collate
+from .policy import Config, EntityPolicy, SCHEMA_VERSION, collect_vocab, collate
 
 def read_rows(path):
     with open(path,encoding='utf-8') as f:

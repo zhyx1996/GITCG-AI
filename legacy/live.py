@@ -5,7 +5,7 @@ from importlib.metadata import version
 from gitcg import ActionResponse, CreateParam, Deck, Game, GameStatus, low_level
 from baseline.baseline import Baseline, CHARACTERS, CARDS, ENGINE, RULES, player_view, proto_dict
 from bridge import encode_view, require, response_for
-from model import collate
+from .policy import collate
 
 
 class PolicyPlayer(Baseline):

@@ -1,0 +1,96 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>七圣召唤 AI · 练习桌</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 50% 20%,#21434c,#0b1b2a 68%);color:#fff5df;font:16px system-ui;min-height:100dvh;display:grid;place-items:center}
+main{width:min(720px,94vw);padding:36px;background:#102635ef;border:1px solid #ac99655e;box-shadow:0 25px 70px #0004;border-radius:22px}
+h1{font:700 36px serif;margin:10px 0 26px}small,label{color:#eac989;letter-spacing:2px}label{display:block;margin-top:20px}
+button,select{font:inherit;border:1px solid #afcbcd40;border-radius:10px;padding:12px;background:#203e4a;color:white;cursor:pointer}select{width:100%;margin:8px 0}button:hover{filter:brightness(1.2)}
+#go{background:#edcc8c;color:#152936;font-weight:bold;flex:1}p{color:#b1cbd0;font-size:14px}section{display:flex;gap:12px;margin-top:25px}
+#game{width:min(100vw,calc((100dvh - 46px)*16/9))}header{display:flex;align-items:center;justify-content:space-between;height:46px;font-size:14px}header button{padding:5px 12px}article{width:100%;aspect-ratio:16/9;background:#17353e}
+details{color:#c3dbdf;font-size:14px;line-height:1.8}summary{cursor:pointer;color:#edcc8c}
+details div{padding:8px;background:#11212d;border-radius:8px}
+#roll{position:relative;z-index:10}#roll div{position:absolute;top:100%;width:340px;right:0;box-shadow:0 5px 18px #0008;white-space:pre-line}
+</style>
+<main><small>PIOVIUM　/　7.3</small><h1>七圣召唤 · 人机对战</h1>
+<label>你的卡组<select id="me"></select></label>
+<details id="mine"><summary></summary><div></div></details>
+<label>Transformer 的卡组<select id="bot"></select></label>
+<details id="theirs"><summary></summary><div></div></details>
+<p id="info">正在加载卡组…</p>
+<section><button id="swap">交换卡组</button><button id="go" disabled>开始对战</button></section></main>
+<div id="game" hidden><header><span id="status"></span><details id="roll" hidden><summary></summary><div></div></details><div><button id="full">全屏</button> <button id="back">返回选牌</button></div></header><article></article></div>
+<script type="module">
+const $=s=>document.querySelector(s), me=$('#me'), bot=$('#bot'), go=$('#go'), info=$('#info'), status=$('#status')
+const post=async(path,data)=>{const res=await fetch('/'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)})
+if(!res.ok)throw Error('请求失败 '+res.status);return res.json()}
+try{
+const {decks,model,lists}=await (await fetch('/decks')).json()
+for(const el of [me,bot])for(const [key,names] of Object.entries(decks).sort(([a],[b])=>Number(b.startsWith('lib'))*-1+Number(a.startsWith('lib'))))
+ el.add(new Option(names.join(' · ')+'　 / '+({kaveh:'五秘传 · 专项训练版',kaveh_single:'单秘传'}[key]||key),key))
+me.value='kaveh_single';bot.value='kaveh'
+function showLists(){
+ for(const [el,id] of [[me,'#mine'],[bot,'#theirs']]){
+  const list=lists[el.value],n=list.filter(x=>x.legend).reduce((s,x)=>s+x.count,0)
+  $(id+' summary').textContent='查看牌表 · '+list.reduce((s,x)=>s+x.count,0)+' 张，含 '+n+' 张秘传'+(n?'（起手必得，整局限用一张）':'')
+  $(id+' div').textContent=list.map(x=>(x.legend?'【秘传】':'')+x.name+' ×'+x.count).join('　')
+ }
+}
+me.onchange=bot.onchange=showLists;showLists()
+info.textContent=model+'　·　你在下方，模型在上方。完整对局自动保存到本机，退出本局不入库。'
+$('#swap').onclick=()=>{[me.value,bot.value]=[bot.value,me.value];showLists()}
+$('#full').onclick=()=>document.fullscreenElement?document.exitFullscreen():$('#game').requestFullscreen()
+const {createClient}=await import('/ui.js')
+go.disabled=false
+go.onclick=async()=>{
+ go.disabled=true
+ let id,done=false
+ try{
+  const back=async()=>{if(done||confirm('退出本局，返回卡组选择？')){done=true;try{await post('stop',{id})}finally{location.reload()}}}
+  $('#back').onclick=back
+  ;({id}=await post('start',{me:me.value,bot:bot.value}))
+  $('main').hidden=true;$('#game').hidden=false
+  status.textContent='正在载入模型…'
+  const io=createClient($('article'),0,{locale:()=> 'zh-CN',onGiveUp:back})
+  let round=0,dice=[],log=[],tracking=false,converted=false
+  const faces=d=>d.map(x=>'？冰水火雷风岩草万'[x]).join(' ')||'无'
+  function receipt(){
+   $('#roll').hidden=false
+   $('#roll summary').textContent=(converted?'已转骰 · ':'')+'我方 '+dice.length+' 骰 · '+faces(dice)+' ▾'
+   $('#roll div').textContent=log.join('\n')
+  }
+  while(!done){
+   const e=await post('next',{id})
+   if(e.error)throw Error(e.error)
+   if(e.notify){
+    const {state,mutation}=e.notify
+    round=state.roundNumber;dice=state.player[0].dice
+    if(tracking)for(const {mutation:m} of mutation){
+     if(m?.$case!=='resetDice'||m.value.who!==0)continue
+     const v=m.value
+     if(v.reason===1)log.push('重投结果　'+faces(v.dice))
+     if(v.reason===5){
+      const blessing=state.player[0].support.find(x=>x.definitionId===331006)
+      converted=true
+      log.push((blessing?'绽放祝佑':'效果转骰')+'　'+faces(v.dice))
+     }
+    }
+    io.notify(e.notify)
+   }
+   if(e.rpc){
+    const kind=e.rpc.request.$case
+    if(kind==='rerollDice'){tracking=true;converted=false;log=['重投之前　'+faces(dice)]}
+    else if(kind==='action')tracking=false
+    if(log.length)receipt()
+    status.textContent=(round?'第 '+round+' 回合':'准备阶段')+'　·　请操作'
+    const reply=await io.rpc(e.rpc)
+    if(kind==='rerollDice')log.push('选中重投　'+faces(reply.response.value.diceToReroll))
+    $('#roll').open=false;$('#roll').hidden=true
+    await post('answer',{id,serial:e.serial,...reply})
+    status.textContent='正在结算　·　'+model
+   }
+   if('end' in e){done=true;status.textContent='本局已保存 · '+id.slice(0,8)}
+  }
+ }catch(err){console.error(err);status.textContent=info.textContent=err.message;go.disabled=false}
+}
+}catch(err){info.textContent=err.message}
+</script></html>

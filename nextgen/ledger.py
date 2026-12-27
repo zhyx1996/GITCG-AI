@@ -122,6 +122,23 @@ def legacy_snapshot(row):
     return ledger.snapshot(meta.get("legend_used") or {})
 
 
+@lru_cache(maxsize=1)
+def _option_encoder():
+    from transformers import AutoModel, AutoTokenizer
+    from .catalog import ASSETS
+    path = ASSETS / "bge"
+    return (AutoTokenizer.from_pretrained(path, local_files_only=True),
+            AutoModel.from_pretrained(path, local_files_only=True, use_safetensors=True).eval())
+
+
+@lru_cache(maxsize=256)
+@torch.no_grad()
+def option_embedding(text):
+    tokenizer, model = _option_encoder()
+    tokens = tokenizer(text, return_tensors="pt", truncation=True, max_length=512)
+    return torch.nn.functional.normalize(model(**tokens).last_hidden_state[:,0], dim=-1)[0]
+
+
 def ledger_batch(rows, catalog, *, state_only=False, indexed=False):
     snapshots = [row.get("card_ledger") or legacy_snapshot(row) for row in rows]
     clean = [dict(row, history=[], public_history=None) for row in rows]
@@ -138,6 +155,14 @@ def ledger_batch(rows, catalog, *, state_only=False, indexed=False):
     table = skill_effects(getattr(catalog,"rules",None) == "v7.3.0")
     for index, item in enumerate(snapshots):
         for position, action in enumerate(rows[index]["legal_actions"]):
+            if "retained" in action and not state_only:
+                if "retained" not in inputs:
+                    inputs["retained"] = torch.zeros(*effects.shape[:2],8)
+                inputs["retained"][index,position] = torch.tensor(action["retained"])
+            if action.get("option_text") and not state_only:
+                if "option_vectors" not in inputs:
+                    inputs["option_vectors"] = torch.zeros(*effects.shape[:2], 512)
+                inputs["option_vectors"][index, position] = option_embedding(action["option_text"])
             effect = table.get(action.get("action_id"))
             if effect is not None:
                 effects[index, position] = torch.tensor(effect)

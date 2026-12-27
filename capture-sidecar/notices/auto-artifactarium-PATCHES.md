@@ -32,7 +32,10 @@ decoded establish a token response.
 The identity reader and session handshake use one verified login wire schema:
 retcode 11, key ID 551, RSA seed 253 and game UID 9. The same parse checks the
 fields and RSA seed before accepting the game UID or establishing a token
-response. Key ID 551 maps to the retained key 5 material (private_key_5.pem).
+response. The key-ID field may carry 4 or 5 within this same layout; each
+selects its matching fixed material (`private_key_4.pem` or
+`private_key_5.pem`). The key ID is transport key selection, not a game-version
+gate.
 There is no game-version gate: a future release using this same layout continues
 to work. Older layouts have no fallback, even if they contain an otherwise valid
 RSA value in another field; malformed, duplicate, missing or conflicting fields

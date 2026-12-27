@@ -3,11 +3,15 @@ from collections import Counter
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import time
 import tarfile
 
 import requests
+
+if __name__ == "__main__":
+    os.environ.setdefault("GITCG_RULES", "v7.3.0")
 
 from bridge import require
 from gitcg import CreateParam, Deck, State, low_level
@@ -22,6 +26,8 @@ SUMMIT_DATA = ROOT / "data" / "arena" / "decks.jsonl"
 SOURCE = DATA / "miyoushe-source.json"
 OUT = DATA / "miyoushe-decks.jsonl"
 REPORT = DATA / "miyoushe-import.json"
+META73 = DATA / "assets-manager-0.23.0.tgz"
+HASH73 = "5407ceb2c1088297452a04e90bf444083b55ce9491039b5f2e0021b7b77cda34"
 API = "https://api-takumi.mihoyo.com/event/cardsquare/"
 PAGE = "https://webstatic.mihoyo.com/ys/event/bbs-lineup-qskp/index.html"
 HEADERS = {
@@ -41,6 +47,13 @@ def _public_record(row):
 
 
 def fetch():
+    if RULES == "v7.3.0" and not META73.exists():
+        res = requests.get("https://registry.npmjs.org/@gi-tcg/assets-manager/-/assets-manager-0.23.0.tgz",
+                           timeout=60)
+        res.raise_for_status()
+        require(sha256(res.content).hexdigest() == HASH73, "unexpected 7.3 assets archive")
+        DATA.mkdir(parents=True, exist_ok=True)
+        META73.write_bytes(res.content)
     session = requests.Session()
     session.trust_env = False
     session.headers.update(HEADERS)
@@ -73,10 +86,10 @@ def rebuild():
     snapshot = json.loads(SOURCE.read_text(encoding="utf8"))
     require(snapshot.get("schema") == 1, "unexpected snapshot schema")
     require(SUMMIT_DATA.is_file(), "missing existing deck pool")
-    require((ASSETS / "registry.npmmirror.com.tgz").is_file(), "missing engine deck metadata")
-
-    archive_path = ASSETS / "registry.npmmirror.com.tgz"
-    require(sha256(archive_path.read_bytes()).hexdigest() == ASSET_HASH, "unexpected assets archive")
+    archive_path, expected = (META73, HASH73) if RULES == "v7.3.0" else (
+        ASSETS / "registry.npmmirror.com.tgz", ASSET_HASH)
+    require(archive_path.is_file(), "missing engine deck metadata; run with --refresh")
+    require(sha256(archive_path.read_bytes()).hexdigest() == expected, "unexpected assets archive")
     with tarfile.open(archive_path) as archive:
         rules = json.load(archive.extractfile("package/dist/data/deck.json"))
         lookup = json.load(archive.extractfile("package/dist/data/share_id.json"))

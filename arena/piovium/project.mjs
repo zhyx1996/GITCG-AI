@@ -113,7 +113,10 @@ async function project(row) {
     actions.push({type:a.type,fast:+!!a.fast,targets,source:refs.get(a.card?.id ?? a.skill?.caller?.id),
       skill:a.skill?.definition.id,element:faces[a.result],any:!!a.allowTuningAnyDice});
   }
-  return {actions,issues:[...issues]};
+  const active = group("self","character").find(e=>e.features.active);
+  const buttons = (data.characters.get(active?.card_id)?.skills ?? [])
+    .filter(s=>s.triggerOn==="initiative").map(s=>s.id);
+  return {actions,issues:[...issues],buttons};
 }
 for await (const line of createInterface({input:process.stdin})) {
   try { process.stdout.write(JSON.stringify(await project(JSON.parse(line)))+"\n"); }

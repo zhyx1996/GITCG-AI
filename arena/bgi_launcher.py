@@ -122,8 +122,13 @@ def main():
     parser.add_argument("--bettergi")
     parser.add_argument("--source", type=Path)
     parser.add_argument("--checkpoint", type=Path)
+    parser.add_argument("--execute-pve", action="store_true")
     args = parser.parse_args()
     command = [sys.executable, "-u", "-m", "arena.bgi_advisor"]
+    if args.execute_pve:
+        if args.source or args.mode not in ("local","start"):
+            parser.error("execution requires a live default input")
+        command.append("--execute-pve")
     for key in ("source", "checkpoint"):
         value = getattr(args, key)
         if value:

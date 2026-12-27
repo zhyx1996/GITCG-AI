@@ -22,6 +22,17 @@ class ArenaTest(unittest.TestCase):
                     runs.append((result, rows))
         self.assertEqual(runs[0], runs[1])
 
+    def test_recorded_order_replays_shuffle(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            first, rows = match(["rule", "rule"], [DECKS["bench"]] * 2, 2026,
+                                Path(tmp) / "recorded", headless=True, record_order=True)
+            self.assertEqual(len(first["initial_order"]), 2)
+            ordered = [{**DECKS["bench"], "cards": cards} for cards in first["initial_order"]]
+            replay, same_rows = match(["rule", "rule"], ordered, 2026,
+                                      Path(tmp) / "replay", headless=True, no_shuffle=True)
+            self.assertEqual(rows, same_rows)
+            self.assertEqual((first["winner"], first["steps"]), (replay["winner"], replay["steps"]))
+
     def test_headless(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)/"game"

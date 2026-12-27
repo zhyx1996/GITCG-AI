@@ -65,10 +65,16 @@ def batches(paths, size, rng):
 def run(model, teacher, catalog, paths, args, epoch, opt=None):
     model.train(opt is not None)
     latent = preview = copy = labels = count = 0
+    totals, counts = {}, {}
     for pairs in batches(paths, args.batch, random.Random(args.seed + epoch)):
         with torch.set_grad_enabled(opt is not None):
-            _, loss, aux, n, baseline = supervised_step(model, teacher, pairs, catalog)
+            _, loss, aux, n, baseline, heads = supervised_step(model, teacher, pairs, catalog, horizons=True)
             total = loss + args.preview * aux
+            for key, value in heads.items():
+                total = total + (.1 if key in ("reply","combat","reach","first","outcome") else 1.)*value
+                size = sum(key in (r if key=="outcome" else r.get("horizons_v2",r.get("horizons_v1",{}))) for r,_ in pairs)
+                totals[key] = totals.get(key,0.)+value.item()*size
+                counts[key] = counts.get(key,0)+size
             if not torch.isfinite(total):
                 raise FloatingPointError("non-finite V3 loss")
             if opt is not None:
@@ -82,6 +88,7 @@ def run(model, teacher, catalog, paths, args, epoch, opt=None):
         copy += baseline.item()*len(pairs)
         preview += aux.item()*n
     return dict(transitions=count, cosine_error=latent/count, copy_error=copy/count,
+                horizon_counts=counts, horizons={k:v/counts[k] for k,v in totals.items()},
                 preview_labels=labels, preview_loss=preview/labels if labels else None)
 
 

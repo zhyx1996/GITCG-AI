@@ -11,10 +11,10 @@ from importlib.metadata import version
 
 import torch
 from bridge import export, require, response_for
-from model import Config, EntityPolicy, OriginalPolicy, SCHEMA_VERSION, collect_vocab, collate
-from train import loss_for, load_model, read_rows
+from .policy import Config, EntityPolicy, OriginalPolicy, SCHEMA_VERSION, collect_vocab, collate
+from .train import loss_for, load_model, read_rows
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "baseline" / "generated"
 OUTPUT = ROOT / "runs" / "smoke"
 HASHES = {
@@ -124,7 +124,7 @@ def main():
         fixture_1729=validate(loaded, vocab, train, train_steps),
         holdout_1730=validate(loaded, vocab, holdout, holdout_steps))
     if args.live:
-        from live import play
+        from .live import play
         stats["live"] = play(loaded, vocab)
     report = json.dumps(stats, indent=2, allow_nan=False)
     (OUTPUT / "report.json").write_text(report + "\n", encoding="utf-8")

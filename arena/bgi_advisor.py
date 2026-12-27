@@ -1,4 +1,4 @@
-"""Read-only suggestions from a new player-view JSONL stream. No game input."""
+"""Local recommendations and optional single-game execution bridge."""
 import argparse
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
@@ -15,7 +15,7 @@ ADDRESS = ("127.0.0.1", 18763)
 WAIT = "等待新的玩家视角快照"
 
 
-def suggestion(row, engine, names):
+def suggestion(row, engine, names, selected=None):
     import torch
     meta = row["_capture_meta"]
     # The opponent's dice count alone is the expected player view.
@@ -30,6 +30,8 @@ def suggestion(row, engine, names):
         if not torch.isfinite(scores).all():
             return "评分异常，暂停建议"
         action = actions[scores.argmax().item()]
+    if selected is not None:
+        selected.append(action)
     refs = {e["ref"]: str(e.get("card_id", "")) for e in row["entities"]}
 
     def name(key):
@@ -55,6 +57,7 @@ class Reader:
         self.identity, self.offset = self.position()
         self.message = WAIT
         self.updated = 0
+        self.execution = None
 
     def position(self):
         try:
@@ -66,6 +69,8 @@ class Reader:
     def poll(self):
         identity, size = self.position()
         if identity != self.identity or size < self.offset:
+            if self.execution and self.board is not None:
+                self.execution.stopped=True
             self.identity, self.offset, self.board, self.message = identity, 0, None, WAIT
         if identity is None or size == self.offset:
             if self.message != WAIT and time.monotonic() - self.updated > 20:
@@ -84,9 +89,19 @@ class Reader:
                         raise ValueError("invalid record")
                     if "duel" in data:
                         self.board = Board()
+                        state = None
+                        if self.execution:
+                            self.execution.reset(self.board)
                     if self.board is not None:
-                        state = self.board.feed(data) or state
+                        update = self.board.feed(data)
+                        if self.execution:
+                            self.execution.offer = None
+                            if update:
+                                self.execution.observe(update)
+                        state = update or state
                 except (ValueError, KeyError, TypeError, IndexError, AttributeError):
+                    if self.execution:
+                        self.execution.stopped=True
                     self.board = state = None
                     self.message = WAIT
         if state:
@@ -97,7 +112,12 @@ class Reader:
                 self.message = "本局结束"
             else:
                 row = model_row(self.board, state, self.rules)
-                self.message = suggestion(row, self.engine, self.names)
+                selected = []
+                self.message = suggestion(row, self.engine, self.names, selected)
+                if self.execution:
+                    self.execution.publish(row, selected[0] if selected else None)
+                    if not self.execution.current() and not self.execution.pending:
+                        self.message += "（无可靠操作，等待手动处理）"
         return self.message
 
 
@@ -109,7 +129,30 @@ class Handler(BaseHTTPRequestHandler):
         if self.path != "/advice" or self.headers.get("Host") != f"{ADDRESS[0]}:{ADDRESS[1]}":
             self.send_error(404)
             return
-        data = json.dumps(dict(message=self.server.message, decision_ready=False)).encode()
+        x = getattr(self.server, "execution", None)
+        self.reply(dict(message=self.server.message, decision_ready=False,
+                        command=x.current() if x else None, confirmed=x.confirmed if x else None,
+                        pending=x.pending[0]["id"] if x and x.pending else None,
+                        seq=x.board.seq if x and x.board else None,
+                        stopped=bool(x and x.stopped)))
+
+    def do_POST(self):
+        x = getattr(self.server, "execution", None)
+        if (not x or self.path != "/advice" or self.headers.get("Host") != "127.0.0.1:18763"
+                or self.headers.get("Origin") or self.headers.get("Content-Length")!="32"):
+            self.send_error(403)
+            return
+        self.connection.settimeout(2)
+        key=self.rfile.read(32).decode("ascii",errors="replace")
+        try:
+            self.server.reader.poll()
+            self.reply(dict(ok=x.claim(key)))
+        except Exception:
+            x.stopped=True
+            self.reply(dict(ok=False))
+
+    def reply(self, payload):
+        data = json.dumps(payload).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Cache-Control", "no-store")
@@ -134,7 +177,10 @@ def main():
     parser.add_argument("--source", type=Path, default=Path("runs/gcg-service/player-snapshots.jsonl"))
     parser.add_argument("--bettergi", type=Path)
     parser.add_argument("--checkpoint", type=Path)
+    parser.add_argument("--execute-pve", action="store_true")
     args = parser.parse_args()
+    if args.execute_pve and args.source != Path("runs/gcg-service/player-snapshots.jsonl"):
+        parser.error("execution requires default live input")
     os.environ["GITCG_RULES"] = "v7.3.0"
     from agents.inference import Inference
     from .mcp_server import DEFAULT_CHECKPOINT
@@ -144,6 +190,11 @@ def main():
         server.timeout = .25
         server.message = WAIT
         reader = Reader(args.source, rules, None, json.loads(Path("teacher/cards.json").read_bytes()))
+        if args.execute_pve:
+            from .bgi_execution import Execution
+            server.reader = reader
+            server.execution = reader.execution = Execution()
+            print("已启用单局执行，仅限手动进入 NPC 对局", flush=True)
         reader.engine = Inference(checkpoint=checkpoint)
         reader.engine.catalog = Catalog(rules="v7.3.0")
         print(checkpoint, reader.engine.device, WAIT, "Ctrl+C 停止", flush=True)
@@ -153,6 +204,8 @@ def main():
             try:
                 msg = reader.poll()
             except Exception as exc:
+                if reader.execution:
+                    reader.execution.stopped=True
                 reader.board = None
                 reader.message = WAIT
                 msg = "读取失败，等待下一局 " + type(exc).__name__

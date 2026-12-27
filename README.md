@@ -26,6 +26,17 @@ python -m arena.match --p1 openshen --p2 rule --seed 42
 | 从已解码的对局记录还原局势、核对候选动作 | [局势还原与交叉验证](arena/piovium/README.md) · [离线复盘](arena/gcg_review.py) |
 | 查询规则与项目来源 | [规则资料](docs/README.md) · [第三方声明](NOTICE.md) |
 
+## 目录
+
+| 目录 | 用途 |
+| --- | --- |
+| `agents/`、`arena/` | 出牌策略、对战、MCP 和局势还原 |
+| `nextgen/`、`teacher/` | 当前模型、训练与教师数据采集 |
+| `baseline/`、[legacy/](legacy/README.md) | 模拟器基线和早期模型复现 |
+| `data/`、`evaluation/` | 牌组、规则数据和评测样本 |
+| [film/](film/README.md)、[bettergi/](bettergi/README.md) | 视频制作与本地建议工具 |
+| `.assets/`、`runs/` | 本地资源和实验产物。后者含权重和原始对局，请勿整目录清理 |
+
 ## 模型与验证范围
 
 [V2 Transformer](nextgen/ledger_policy.py) 约有 2,007 万参数。模型根据当前可见局势和累计出牌记录，为每个合法动作打分。预览头预测动作的即时效果，价值头输出尚未校准，不能直接当作胜率。训练采用预览监督、教师模仿和在线 PPO。训练权重及本地对局记录不随仓库分发。

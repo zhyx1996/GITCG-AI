@@ -5,8 +5,8 @@ import unittest
 import torch
 
 from bridge import convert, encode_view, response_for
-from model import Config, EntityPolicy, collect_vocab, collate
-from smoke import SOURCE
+from .policy import Config, EntityPolicy, collect_vocab, collate
+from .smoke import SOURCE
 
 
 def encode(step):

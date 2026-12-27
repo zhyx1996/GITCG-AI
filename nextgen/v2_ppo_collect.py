@@ -92,10 +92,12 @@ def play(job):
         # A temporary output path is required by match even in headless mode.
         import tempfile
         with tempfile.TemporaryDirectory() as tmp:
+            preparation = []
             report, record = match(
                 names, decks, seed, Path(tmp) / "match",
                 checkpoint=job["learner"], headless=True, no_shuffle=True,
-                learner=seat, rival=job["rival"], preview_labels=True,
+                learner=None if job["label"]=="current" else seat, rival=job["rival"], preview_labels=True,
+                selfplay=job["label"]=="current", preparation_out=preparation,
             )
     except RuntimeError as error:
         message = retryable_engine_error(error)
@@ -106,7 +108,13 @@ def play(job):
     require(report["decks"][seat] == decks[seat]["id"], "learner deck mismatch")
     outcome = .5 if report["winner"] is None else float(report["winner"] == seat)
     actions = []
-    for row in record:
+    from .horizons import targets
+    # Calculate horizons on ordinary actions before inserting preparation choices.
+    detailed = any(r["provenance"]["seat"] == seat for r in preparation)
+    ordered = list(zip(record, targets(record, complete=True, detailed=detailed), strict=True))
+    for choice in reversed(preparation):
+        ordered.insert(choice["provenance"]["before_step"], (choice, {}))
+    for row, label in ordered:
         meta = row.pop("provenance")
         if meta["seat"] != seat or meta["method"] == "forced":
             continue
@@ -114,6 +122,7 @@ def play(job):
         row["old_logp"] = meta["old_logp"]
         row["sampling_top_p"] = meta.get("sampling_top_p")
         row["outcome"] = outcome
+        row["horizons_v2" if detailed else "horizons_v1"] = label
         actions.append(row)
     require(actions, "empty learner trajectory")
     return dict(

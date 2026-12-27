@@ -268,11 +268,13 @@ impl GameSniffer {
         self.rejected_commands
     }
     pub fn new() -> Self {
+        let pem_data_4 = include_str!("../keys/private_key_4.pem");
         let pem_data_5 = include_str!("../keys/private_key_5.pem");
+        let rsa_4 = RsaPrivateKey::from_pkcs1_pem(pem_data_4);
         let rsa_5 = RsaPrivateKey::from_pkcs1_pem(pem_data_5);
 
         GameSniffer {
-            rsa_keys: rsa_5.into_iter().collect(),
+            rsa_keys: vec![rsa_4, rsa_5].into_iter().flatten().collect(),
             ..Default::default()
         }
     }

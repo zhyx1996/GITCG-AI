@@ -51,10 +51,21 @@ def link(src, dst):
 FOURTH = False
 FIFTH = False
 SPECIAL = None
+MULTI = None
+LEAGUE = None
+V3 = False
 
 
 def curriculum(arena, rng):
     from .ppo_suite import EXPERTS, DECKS, choose_deck
+    if MULTI:
+        from agents.adapters import SELECTABLE_DECKS
+        decks = [dict(MULTI[i % len(MULTI)]) for i in range(162)]
+        decks += [dict(rng.choice(MULTI)) for _ in range(4)]
+        decks += [dict(SELECTABLE_DECKS['kaveh']) for _ in range(51)]
+        decks += [choose_deck(rng, arena, 'arena', None) for _ in range(39)]
+        rng.shuffle(decks)
+        return decks
     frequent = sorted(arena.teams, key=lambda team: (-len(arena.teams[team]), team))[:40]
     presets = [dict(DECKS[rng.choice(EXPERTS)]) for _ in range(51)]
     popular = [dict(rng.choice(arena.teams[rng.choice(frequent)])) for _ in range(77)]
@@ -64,6 +75,10 @@ def curriculum(arena, rng):
 
 
 def schedule(n, arena):
+    if LEAGUE:
+        from .v2_league import schedule as league_jobs
+        yield from league_jobs(n, arena, weights, SEED, MULTI, LEAGUE, HISTORY)
+        return
     rng = random.Random(SEED + n)
     labels = collect.weighted_pool(SIZE)
     rng.shuffle(labels)
@@ -133,9 +148,19 @@ def assess(pool, arena, n, final=False):
         if data['sha'] != sha:
             raise RuntimeError('eval weights changed')
         return data['summary']
-    jobs = evaluation_jobs(arena, str(weights(n)), 1, 100 if final else 12,
-                           True, base=FINAL if final else STAGE)
-    if SPECIAL:
+    base = FINAL if final else STAGE + (n*1000 if MULTI else 0)
+    pairs = (126 if final else 42) if MULTI else (100 if final else 12)
+    jobs = evaluation_jobs(arena, str(weights(n)), 1, pairs, True, base=base)
+    if MULTI:
+        from agents.adapters import SELECTABLE_DECKS
+        roster = [*MULTI, SELECTABLE_DECKS['kaveh']]
+        jobs = [(seed, opp, seat, dict(roster[(seed-base)%len(roster)]), rival, cp)
+                for seed, opp, seat, _, rival, cp in jobs if opp != 'expert-mirror'
+                and (final or opp == 'expert' or seed-base < 14)]
+        if final:
+            from .multi_audit import extend
+            extend(jobs, arena, roster, base, str(weights(n)))
+    elif SPECIAL:
         # Only the learner uses this community deck. The expert has no mirror script.
         jobs = [(seed, opp, seat, dict(SPECIAL), rival, cp)
                 for seed, opp, seat, _, rival, cp in jobs if opp != 'expert-mirror']
@@ -171,7 +196,7 @@ def assess(pool, arena, n, final=False):
         if not pending:
             break
     rows.sort(key=lambda r:(r['opponent'],r['seed'],r['seat']))
-    if SPECIAL:
+    if SPECIAL or MULTI:
         summary = {}
         for kind in ('expert', 'dstcg', 'rule'):
             group = [r for r in rows if r['opponent'] == kind]
@@ -181,7 +206,7 @@ def assess(pool, arena, n, final=False):
                                [('expert', .70), ('dstcg', .20), ('rule', .10)])
     else:
         summary = summarize(rows)
-    write_json(path,dict(sha=sha,summary=summary,rows=rows))
+    write_json(path,dict(sha=sha,summary=summary,rows=rows,seed_base=base))
     print(folder.name,n,summary,flush=True)
     return summary
 
@@ -206,7 +231,7 @@ def worker_device():
         print('rollout worker', os.getpid(), 'cuda', torch.cuda.current_device(), flush=True)
 
 
-def run(pool, third=False):
+def run(pool, third=False, heldout=True):
     arena = DeckPool()
     catalog = train.Catalog()
     expert = ExpertBatches(catalog, 1.)
@@ -228,8 +253,18 @@ def run(pool, third=False):
         print('MCP train/held',len(extra),len(held),flush=True)
     else:
         assert len(dsh)==411
-    model = train.LedgerPolicy().cuda().eval()
-    opt = torch.optim.AdamW(model.parameters(), lr=6e-6 if FOURTH else 3e-6, fused=True)
+    if V3:
+        from .v3 import V3Policy
+        model = V3Policy().cuda().eval()
+    else:
+        model = train.LedgerPolicy().cuda().eval()
+    if V3:
+        groups = [[],[]]
+        for key,param in model.named_parameters():
+            groups[int(not key.startswith(("dynamics.","deck_token.","retention.")))].append(param)
+        opt = torch.optim.AdamW([dict(params=groups[0],lr=3e-5),dict(params=groups[1],lr=3e-6)],fused=True)
+    else:
+        opt = torch.optim.AdamW(model.parameters(), lr=6e-6 if FOURTH else 3e-6, fused=True)
     resume = ROOT/'resume.pt'
     metrics = []
     if resume.exists():
@@ -240,7 +275,7 @@ def run(pool, third=False):
             raise RuntimeError('resume mismatch')
         del state
     model.load_state_dict(torch.load(weights(len(metrics)), map_location='cpu', weights_only=True))
-    if FIFTH and not metrics:
+    if heldout and FIFTH and not metrics:
         assess(pool, arena, 0, True)
     best, score = 0, -1
     for n in range(ROUNDS+1):
@@ -272,6 +307,15 @@ def run(pool, third=False):
         # still missing from the frozen manifest are sampled again.
         if n == 0:
             games.extend(extra)
+        if V3:
+            # Hold the inherited trunk fixed for the first rollout. Resume uses n too.
+            model.requires_grad_(False)
+            for branch in (model.dynamics, model.deck_token, model.retention, model.value):
+                branch.requires_grad_(True)
+            if n:
+                for branch in (model.encoder[-2:],model.decoder,model.policy,model.action_num,
+                               model.verb,model.phase,model.query,model.target_step):
+                    branch.requires_grad_(True)
         rows = [r for g in games for r in g['actions']]
         values, err = train.values_for(model,rows,catalog,'cuda',96)
         adv = advantages(games,values)
@@ -296,12 +340,16 @@ def run(pool, third=False):
         if FOURTH:
             stats['passes'] = passes
         if stats['kl'] > .003 or stats.get('stopped'):
-            opt.param_groups[0]['lr'] = max(1e-6, opt.param_groups[0]['lr']*.5) if FOURTH else opt.param_groups[0]['lr']*.5
+            for params in opt.param_groups:
+                params['lr'] = max(1e-6,params['lr']*.5) if FOURTH else params['lr']*.5
         stats['next_lr'] = opt.param_groups[0]['lr']
         torch.save(model.state_dict(),weights(n+1))
         record = dict(batch=n+1,games=(n+1)*SIZE,decisions=len(rows),error=err,bc_weight=bc,
                       brier=sum((v-r['outcome'])**2 for v,r in zip(values,rows))/len(rows),
                       sha=digest(weights(n+1)),seconds=round(time.time()-start,1),**stats)
+        if V3:
+            from collections import Counter
+            record["phase_counts"] = dict(Counter(r["phase"] for r in rows))
         record['mcp_games'] = len(games)-SIZE
         metrics.append(record)
         train.save_state(resume,model,opt,n+1,metrics)
@@ -309,7 +357,10 @@ def run(pool, third=False):
         write_json(ROOT/'metrics.json',metrics)
         print(record,flush=True)
         torch.cuda.empty_cache()
-    results = {i:assess(pool,arena,i,True) for i in sorted({0,best,ROUNDS})}
+    results = {i:assess(pool,arena,i,True) for i in sorted({0,best,ROUNDS})} if heldout else {}
+    if MULTI and heldout:
+        from .multi_audit import audit
+        write_json(ROOT/'acceptance.json', audit(ROOT/'heldout', MULTI, results))
     write_json(ROOT/'summary.json',dict(best=best,heldout=results,metrics=metrics))
     print('complete',results,flush=True)
 
@@ -322,6 +373,10 @@ if __name__ == '__main__':
     group.add_argument('--round4', action='store_true')
     group.add_argument('--round5', action='store_true')
     group.add_argument('--kaveh', action='store_true')
+    group.add_argument('--kaveh-10k', action='store_true')
+    group.add_argument("--v3-pilot",type=Path,metavar="WARM_CHECKPOINT")
+    group.add_argument('--multi', action='store_true')
+    group.add_argument('--league', action='store_true')
     args = parser.parse_args()
     sixth = not legacy
     if args.round3:
@@ -351,12 +406,49 @@ if __name__ == '__main__':
         START = Path("runs/v2-online-05/last.pt")
         HISTORY = (*HISTORY, str(START))
         SEED, STAGE, FINAL = 96432100, 96632100, 96932100
-        if args.kaveh:
+        if args.multi or args.v3_pilot:
+            ROOT = Path('runs/v2-multi-01')
+            START = Path('runs/v2-kaveh-02/last.pt')
+            HISTORY = (*HISTORY, str(START), 'runs/v2-kaveh-02/best.pt')
+            MULTI = json.loads(Path('runs/kaveh-check-02/selected.json').read_bytes())
+            if len(MULTI) != 6 or SIZE != 256:
+                raise ValueError('unexpected multi roster or batch size')
+            SEED, STAGE, FINAL = 126432100, 126632100, 126932100
+        if args.v3_pilot:
+            V3 = True
+            START = args.v3_pilot
+            ROOT = Path("runs/v3-online-pilot")
+            SEED, STAGE, FINAL, ROUNDS = 156432100, 156632100, 156932100, 4
+            HISTORY = (*HISTORY,"runs/v2-multi-01/last.pt")
+        if args.league:
+            parent = Path('runs/v2-multi-01')
+            report = json.loads((parent/'summary.json').read_bytes())
+            audit = json.loads((parent/'acceptance.json').read_bytes())
+            START = parent/'last.pt'
+            if (report['metrics'][-1]['games'] != 16384 or '64' not in audit
+                    or digest(START) != report['metrics'][-1]['sha']):
+                raise RuntimeError("multi-deck run incomplete or inconsistent")
+            MULTI = json.loads((parent/'environment.json').read_bytes())['roster']
+            ranking = json.loads(Path('runs/kaveh-check-02/ranking.json').read_bytes())
+            LEAGUE = [r['deck'] for r in ranking if r['deck']['id'] not in {d['id'] for d in MULTI}]
+            if len(MULTI)!=6 or len(LEAGUE)!=20:
+                raise RuntimeError('unexpected roster')
+            ROOT = Path('runs/v2-league-01')
+            HISTORY = ('runs/v2-online-05/last.pt','runs/v2-kaveh-02/last.pt',
+                       'runs/v2-kaveh-02/best.pt',str(parent/'best.pt'),str(START))
+            SEED, STAGE, FINAL, ROUNDS = 136432100, 136632100, 136932100, 128
+        if args.kaveh or args.kaveh_10k:
             from agents.adapters import SELECTABLE_DECKS
             SPECIAL = SELECTABLE_DECKS['kaveh']
             ROOT = Path('runs/v2-kaveh-01')
             ROUNDS = 16
             SEED, STAGE, FINAL = 106432100, 106632100, 106932100
+            if args.kaveh_10k:
+                ROOT = Path('runs/v2-kaveh-02')
+                START = Path('runs/v2-kaveh-01/last.pt')
+                HISTORY = (*HISTORY, str(START))
+                SIZE, ROUNDS = 250, 40
+                SEED, STAGE, FINAL = 116432100, 116632100, 116932100
         from .catalog import CACHE73, ASSETS
         from .ledger import skill_effects
         from arena.match import RULES
@@ -366,6 +458,11 @@ if __name__ == '__main__':
         stamp = ROOT/"environment.json"
         env = dict(rules=RULES, start=digest(START), cards=digest(CACHE73),
                    definitions=digest(ASSETS/"piovium-7.3.tar.gz"))
+        if MULTI:
+            env.update(roster=MULTI, rounds=ROUNDS, seed=SEED)
+        if LEAGUE:
+            from .v2_league import PAIRS
+            env.update(extra=LEAGUE,pairs=PAIRS,history={p:digest(Path(p)) for p in HISTORY})
         if SPECIAL:
             env.update(deck=SPECIAL, rounds=ROUNDS, seed=SEED)
         if stamp.exists() and json.loads(stamp.read_bytes()) != env:
@@ -380,4 +477,4 @@ if __name__ == '__main__':
     with rollout_pool(int(os.getenv('V2_WORKERS', '8' if FOURTH else '7')), worker_device,
                       limit=int(os.getenv('V2_BATCH', '8' if FOURTH else '1')),
                       wait_ms=float(os.getenv('V2_WAIT_MS', '0'))) as pool:
-        run(pool,args.round3 or FOURTH)
+        run(pool,args.round3 or FOURTH, heldout=not args.kaveh_10k)

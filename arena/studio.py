@@ -8,15 +8,19 @@ import tarfile
 import requests
 
 
-def module():
-    cache = Path(__file__).resolve().parents[1]/'.assets/agents/web-ui-0.22.1.tgz'
+def module(version="0.22.1"):
+    expected = {
+        "0.22.1": "f354e6431956d7202507289a7e4eb1752946a94ce45a61c67f96081b57cef69f",
+        "0.23.0": "a924dcb98633031501af477545adcf68f1816ed12af64126fc9922aa05891b6b",
+    }[version]
+    cache = Path(__file__).resolve().parents[1]/f'.assets/agents/web-ui-{version}.tgz'
     if cache.exists():
         data = cache.read_bytes()
     else:
-        res = requests.get('https://registry.npmmirror.com/@gi-tcg/web-ui/-/web-ui-0.22.1.tgz', timeout=60)
+        res = requests.get(f'https://registry.npmmirror.com/@gi-tcg/web-ui/-/web-ui-{version}.tgz', timeout=60)
         res.raise_for_status()
         data = res.content
-    if sha256(data).hexdigest() != 'f354e6431956d7202507289a7e4eb1752946a94ce45a61c67f96081b57cef69f':
+    if sha256(data).hexdigest() != expected:
         raise ValueError('Unexpected web-ui package')
     cache.parent.mkdir(parents=True, exist_ok=True)
     if not cache.exists():

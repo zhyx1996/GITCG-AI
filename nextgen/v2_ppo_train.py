@@ -126,7 +126,16 @@ def update(model, optimizer, rows, advantages, catalog, device, batch_size, prev
             target = torch.tensor([row["outcome"] for row in group], dtype=torch.float32, device=device)
             advantage = torch.tensor([advantages[index] for index in indices], dtype=torch.float32, device=device)
             with torch.autocast(device_type="cuda", dtype=torch.bfloat16, enabled=torch.cuda.is_bf16_supported(including_emulation=False)):
-                (scores, value, _), actions, tokens = model(**features, return_tokens=True)
+                if hasattr(model, "dynamics"):
+                    from .v3 import horizon_loss
+                    ((scores,value,_),actions,tokens),future = model(
+                        **features,return_tokens=True,return_future=True)
+                    heads = horizon_loss(model,future,chosen,group)
+                    forecast_loss = sum(v*(1 if k in ("chain","return","round") else .1)
+                                        for k,v in heads.items())
+                    stats["forecast"] = stats.get("forecast",0.) + forecast_loss.detach().item()*len(group)
+                else:
+                    (scores, value, _), actions, tokens = model(**features, return_tokens=True)
                 logp = torch.distributions.Categorical(logits=scores.float()).log_prob(chosen)
                 ratio = (logp - old_logp).exp()
                 clipped = ratio.clamp(1-clip, 1+clip)
@@ -135,6 +144,8 @@ def update(model, optimizer, rows, advantages, catalog, device, batch_size, prev
                 entropy = torch.distributions.Categorical(logits=scores.float()).entropy().mean()
                 aux, labels = preview_loss(model, actions, tokens, group, device)
                 loss = policy_loss + 0.5 * value_loss - 0.01 * entropy + preview_weight * aux
+                if hasattr(model, "dynamics"):
+                    loss = loss + .1*forecast_loss
             if not torch.isfinite(loss):
                 raise FloatingPointError("non-finite PPO loss")
             (loss * (len(group)/len(block))).backward()
@@ -157,6 +168,8 @@ def update(model, optimizer, rows, advantages, catalog, device, batch_size, prev
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0, error_if_nonfinite=True)
         optimizer.step()
     size = seen
+    if "forecast" in stats:
+        stats["forecast"] /= seen
     stats["seen"] = seen
     stats["entropy"] /= size
     stats["loss"] /= size

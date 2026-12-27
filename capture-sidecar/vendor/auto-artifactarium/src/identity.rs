@@ -1,11 +1,12 @@
 //! Public game UID and session-seed candidates from a verified login response.
 //!
-//! The login wire layout was reviewed at
+//! The current login wire layout was reviewed at
 //! https://github.com/MeChen618/AstaPS/blob/d763a4a928fdac7c67cf18a4921845124cbeeaec/src/main/proto/GetPlayerTokenRsp.proto
 //! This is a protocol-field check, not a game-version gate. Future releases
 //! that keep this layout continue to work without changing a version constant.
 //! Account UID (field 6) and game UID (field 9) are different identifiers.
 //! Never infer identity from PacketHead.user_id or arbitrary large integers.
+//! Key IDs 4 and 5 are transport keys accepted by the same reviewed login layout.
 //! Older login layouts are deliberately not accepted by this live-capture sidecar.
 use base64::{Engine, prelude::BASE64_STANDARD};
 use protobuf::{Message, UnknownValueRef};
@@ -62,7 +63,7 @@ fn token_login_with_schema(
             }
         }
     }
-    if retcode.unwrap_or(0) != 0 || key_id != Some(5) {
+    if retcode.unwrap_or(0) != 0 || !matches!(key_id, Some(4 | 5)) {
         return None;
     }
     let uid = u32::try_from(uid?).ok().filter(|uid| *uid >= 100_000_000)?;
@@ -91,8 +92,19 @@ mod tests {
         RsaPrivateKey::from_pkcs1_pem(include_str!("../keys/private_key_5.pem")).unwrap()
     }
 
-    fn current_login_token(uid: u64, retcode: u32, seed_field: u32, seed: u64) -> Vec<u8> {
-        let encrypted = RsaPublicKey::from(&key_5())
+    fn key_4() -> RsaPrivateKey {
+        RsaPrivateKey::from_pkcs1_pem(include_str!("../keys/private_key_4.pem")).unwrap()
+    }
+
+    fn current_login_token_with_key(
+        key: &RsaPrivateKey,
+        key_id: u32,
+        uid: u64,
+        retcode: u32,
+        seed_field: u32,
+        seed: u64,
+    ) -> Vec<u8> {
+        let encrypted = RsaPublicKey::from(key)
             .encrypt(&mut OsRng, Pkcs1v15Encrypt, &seed.to_be_bytes())
             .unwrap();
         let mut body = Vec::new();
@@ -101,12 +113,16 @@ mod tests {
         out.write_uint64(LOGIN_SCHEMA.uid_field, uid).unwrap();
         out.write_uint32(LOGIN_SCHEMA.retcode_field, retcode)
             .unwrap();
-        out.write_uint32(LOGIN_SCHEMA.key_id_field, 5).unwrap();
+        out.write_uint32(LOGIN_SCHEMA.key_id_field, key_id).unwrap();
         out.write_bytes(seed_field, BASE64_STANDARD.encode(encrypted).as_bytes())
             .unwrap();
         out.flush().unwrap();
         drop(out);
         body
+    }
+
+    fn current_login_token(uid: u64, retcode: u32, seed_field: u32, seed: u64) -> Vec<u8> {
+        current_login_token_with_key(&key_5(), 5, uid, retcode, seed_field, seed)
     }
 
     fn legacy_7_2_layout(uid: u64) -> Vec<u8> {
@@ -128,15 +144,13 @@ mod tests {
 
     #[test]
     fn current_login_token_exports_game_uid_and_verified_seed() {
-        let keys = [key_5()];
-        for uid in [100_000_000, 700_000_001, 800_000_001, u32::MAX] {
-            assert_eq!(
-                token_login(
-                    &current_login_token(u64::from(uid), 0, 253, 123456789),
-                    &keys
-                ),
-                Some((uid, 123456789))
-            );
+        let keys = [key_4(), key_5()];
+        for (key, key_id) in [(&keys[0], 4), (&keys[1], 5)] {
+            for uid in [100_000_000, 700_000_001, 800_000_001, u32::MAX] {
+                let token =
+                    current_login_token_with_key(key, key_id, u64::from(uid), 0, 253, 123456789);
+                assert_eq!(token_login(&token, &keys), Some((uid, 123456789)));
+            }
         }
     }
 

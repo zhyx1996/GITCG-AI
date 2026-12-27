@@ -24,9 +24,21 @@ from teacher.rules import RULES, TERMS
 from teacher.view import RULES_HINT, compact, load_cards, messages
 from .match import match
 
-# Online-05 is promoted atomically only after local checkpoint validation.
+# Pin the completed run so active training cannot change an opponent mid-match.
+KAVEH_LAST = Path("runs/v2-kaveh-02/last.pt")
 ONLINE05 = Path("runs/v2-online-05/last.pt")
-DEFAULT_CHECKPOINT = ONLINE05 if ONLINE05.is_file() else Path("runs/v2-online-04/last.pt")
+LEGACY_DEFAULT = next((p for p in (KAVEH_LAST, Path("runs/v2-kaveh-01/last.pt"), ONLINE05) if p.is_file()),
+                          Path("runs/v2-online-04/last.pt"))
+
+
+def default_checkpoint():
+    from nextgen.publish_multi import RELEASE
+    if (RELEASE/"manifest.json").is_file() and (RELEASE/"last.pt").is_file():
+        return RELEASE/"last.pt"
+    return LEGACY_DEFAULT
+
+
+DEFAULT_CHECKPOINT = default_checkpoint()
 
 
 class GameSeat:
@@ -66,15 +78,17 @@ class GameSeat:
                 if opponent == "transformer":
                     digest = sha256(Path(checkpoint).read_bytes()).hexdigest()
                     report = match(names, decks, seed, game, checkpoint=checkpoint,
-                                   controller=self.decide, preview_labels=True, full_policy=True)
+                                   controller=self.decide, preview_labels=True, full_policy=True, record_order=True)
                     report["checkpoint_sha256"] = digest
                     rows = [json.loads(line) for line in (game/"decisions.jsonl").read_bytes().splitlines()]
                     folder.mkdir(parents=True)
+                    if (game/"preparation.jsonl").exists():
+                        copyfile(game/"preparation.jsonl", folder/"preparation.jsonl")
                     for name in ("spectator-private.json", "decisions.jsonl", "board.json"):
                         copyfile(game/name, folder/name)
                 else:
                     report, rows = match(names, decks, seed, game, checkpoint=checkpoint,
-                                         headless=True, controller=self.decide, preview_labels=True)
+                                         headless=True, controller=self.decide, preview_labels=True, record_order=True)
                     folder.mkdir(parents=True)
             winner = report["winner"]
             result = "draw" if winner is None else "win" if winner == self.seat else "loss"
@@ -125,8 +139,7 @@ class GameSeat:
 
 
 def create_server(checkpoint=None, output=Path("runs/mcp")):
-    if checkpoint is None and DEFAULT_CHECKPOINT.is_file():
-        checkpoint = DEFAULT_CHECKPOINT
+
     server = FastMCP("Piovium", log_level="WARNING",
                      instructions="先查 rules 和 decks。只控制自己的座位，逐步调用 play，直到 finished。")
     cards = load_cards()
@@ -149,7 +162,8 @@ def create_server(checkpoint=None, output=Path("runs/mcp")):
             if name not in DECKS:
                 raise ValueError("unknown deck")
             return dict(characters=DECKS[name]["characters"], cards=sorted(DECKS[name]["cards"]))
-        return {name: [cards[str(key)].split()[0] for key in deck["characters"]]
+        return {name: deck.get("names") or [cards.get(str(key), str(key)).split()[0]
+                                             for key in deck["characters"]]
                 for name, deck in DECKS.items()}
 
     @server.tool()
@@ -171,14 +185,15 @@ def create_server(checkpoint=None, output=Path("runs/mcp")):
         rival = opponent_deck or deck
         if deck not in DECKS or rival not in DECKS or (opponent == "expert" and rival not in (SCRIPT_DECKS.keys() - {"bench"})):
             raise ValueError("unsupported deck")
-        if opponent == "transformer" and checkpoint is None:
+        chosen_path = checkpoint or default_checkpoint()
+        if opponent == "transformer" and not chosen_path.is_file():
             raise ValueError("server needs --checkpoint")
         with lock:
             if game and game.current["status"] == "choose":
                 raise ValueError("game active, call state")
             pair = [DECKS[rival], DECKS[rival]]
             pair[seat] = DECKS[deck]
-            game = GameSeat(seat, opponent, pair, seed, checkpoint, output, concise)
+            game = GameSeat(seat, opponent, pair, seed, chosen_path, output, concise)
             game.worker.start()
             return game.advance()
 

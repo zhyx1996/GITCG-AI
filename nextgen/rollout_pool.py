@@ -24,8 +24,13 @@ def attach(endpoints):
 
 def collate(items):
     # Both entity/action lengths and the number of targets can differ.
-    for key in items[0]:
-        arrays = [row[key] for row in items]
+    for key in dict.fromkeys(k for row in items for k in row):
+        if key in ("option_vectors","retained"):
+            width = 512 if key=="option_vectors" else 8
+            arrays = [row[key] if key in row else np.zeros((len(row["act"]),width),dtype=np.float32)
+                      for row in items]
+        else:
+            arrays = [row[key] for row in items]
         if len(arrays) == 1:
             yield key, torch.from_numpy(arrays[0][None])
             continue

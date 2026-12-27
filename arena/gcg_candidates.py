@@ -199,6 +199,7 @@ def model_row(board, state, rules):
     if 'error' in result:
         meta['warnings'].append('rules_error:'+result['error'])
         return row
+    meta['buttons'] = result.get('buttons', [])
     meta['warnings'].extend(result['issues'])
     actions = resolve(row, dict(state, used_skills=board.round_skills), board.fields[state['viewer']], result['actions'])
     row['legal_actions'] = actions

@@ -9,8 +9,14 @@ from .mcp_server import DEFAULT_CHECKPOINT
 
 
 class ConfigurationTest(unittest.TestCase):
-    def test_default_transformer_prefers_online05(self):
-        latest = Path("runs/v2-online-05/last.pt")
+    def test_default_transformer_prefers_completed_kaveh(self):
+        latest = Path("runs/v2-kaveh-02/last.pt")
+        if not latest.is_file():
+            latest = Path("runs/v2-kaveh-01/last.pt")
+        if not latest.is_file():
+            latest = Path("runs/v2-online-05/last.pt")
+        if Path("runs/v2-multi-01-last/manifest.json").exists():
+            latest = Path("runs/v2-multi-01-last/last.pt")
         self.assertEqual(DEFAULT_CHECKPOINT, latest if latest.exists() else Path("runs/v2-online-04/last.pt"))
 
 
@@ -50,7 +56,13 @@ class StdioTest(unittest.IsolatedAsyncioTestCase):
                     return reply.structuredContent
 
                 self.assertIn("rules", await call("rules"))
-                self.assertIn("raiden", await call("decks"))
+                names = await call("decks")
+                self.assertIn("raiden", names)
+                from .mcp_server import DECKS
+                for key, deck in DECKS.items():
+                    if "names" in deck:
+                        self.assertEqual(names[key], deck["names"])
+                        self.assertEqual(len((await call("decks", name=key))["cards"]), 30)
                 self.assertEqual(len((await call("decks", name="raiden"))["cards"]), 30)
                 self.assertIn("1407", await call("definitions", ids=[1407]))
                 first = await call("start_game", deck="raiden", opponent="expert", concise=True)

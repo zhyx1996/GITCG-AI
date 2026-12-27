@@ -54,7 +54,19 @@ def _cached_policy(path, mtime_ns, size, device):
     return _load_policy(path, device, 42)
 
 
+@lru_cache(maxsize=8)
+def _preparation_enabled(key):
+    state = torch.load(key[0],map_location="meta",weights_only=True,mmap=True)
+    return "deck_token.project.weight" in state
+
+
 class Inference:
+    @property
+    def preparation_enabled(self):
+        if hasattr(self, "remote"):
+            return _preparation_enabled(self.remote[0])
+        return hasattr(self.policy,"deck_token")
+
     def __init__(self,seed=42,checkpoint=None,*,top_p=.8):
         self.top_p=top_p
         if rollout_pipe is not None and checkpoint:

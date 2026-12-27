@@ -68,13 +68,19 @@ class LedgerPolicy(nn.Module):
 
     def forward(self, enc, enc_num, enc_keep, act, act_num, act_keep, entity_card,
                 move_card, targets, res_owner, res_num, ledger_card, ledger_counts,
-                ledger_keep, ledger_flags, base_effect, act_resource=None, *, return_tokens=False, use_feedback=True):
+                ledger_keep, ledger_flags, base_effect, act_resource=None, option_vectors=None, retained=None, *, return_tokens=False, use_feedback=True):
         kind, side, element, _, phase = enc.unbind(-1)
+        entity_vectors = self.cards(entity_card)
+        deck_vectors = self.cards(ledger_card)
         board = (self.kind(kind) + self.side(side) + self.element(element) + self.phase(phase)
-                 + self.entity_num(scale(enc_num)) + self.cards(entity_card))
+                 + self.entity_num(scale(enc_num)) + entity_vectors)
         board[:, 0] = board[:, 0] + self.ledger_flags(ledger_flags)
+        if hasattr(self, "deck_token"):
+            deck = self.deck_token(entity_vectors, deck_vectors,
+                                   kind, side, enc_keep, ledger_counts, ledger_keep, ledger_flags)
+            board[:, 0] = board[:, 0] + deck
         resources = self.resource(scale(res_num)) + gather(board, res_owner)
-        cards = self.cards(ledger_card) + self.ledger_counts(scale(ledger_counts))
+        cards = deck_vectors + self.ledger_counts(scale(ledger_counts))
         keep = torch.cat((enc_keep, res_owner.ne(0), ledger_keep), 1)
         tokens = torch.cat((board, resources, cards), 1)
         streams = tokens.unsqueeze(-2).expand(-1,-1,2,-1)
@@ -89,7 +95,12 @@ class LedgerPolicy(nn.Module):
                 raise ValueError("preview requires actions")
             return None, value, count
         verb, source, _, element, _ = act.unbind(-1)
+        if option_vectors is not None:
+            move_card = move_card.clone()
+            move_card[..., :512] += option_vectors
         move = self.verb(verb) + self.element(element) + self.cards(move_card) + self.action_num(scale(act_num))
+        if retained is not None and hasattr(self, "retention"):
+            move = move + self.retention(retained / 8)
         move = move + self.base_effect(scale(base_effect))
         if act_resource is not None:
             move = move + self.resource(scale(act_resource))
