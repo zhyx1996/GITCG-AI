@@ -279,6 +279,9 @@ def run(pool, third=False, heldout=True):
         assess(pool, arena, 0, True)
     best, score = 0, -1
     for n in range(ROUNDS+1):
+        if V3 and n >= int(os.getenv("V3_STOP_AFTER_BATCH", str(ROUNDS+1))):
+            print("V3 pilot paused at batch", n, flush=True)
+            return
         if FOURTH and time.time() > float(os.getenv('V2_END','inf')):
             print('session budget reached, saved through',len(metrics),flush=True)
             return
@@ -375,6 +378,8 @@ if __name__ == '__main__':
     group.add_argument('--kaveh', action='store_true')
     group.add_argument('--kaveh-10k', action='store_true')
     group.add_argument("--v3-pilot",type=Path,metavar="WARM_CHECKPOINT")
+    group.add_argument("--v3-full",type=Path,metavar="WARM_CHECKPOINT",
+                       help="4096-game V3 run with separate seeds and checkpoints")
     group.add_argument('--multi', action='store_true')
     group.add_argument('--league', action='store_true')
     args = parser.parse_args()
@@ -406,7 +411,7 @@ if __name__ == '__main__':
         START = Path("runs/v2-online-05/last.pt")
         HISTORY = (*HISTORY, str(START))
         SEED, STAGE, FINAL = 96432100, 96632100, 96932100
-        if args.multi or args.v3_pilot:
+        if args.multi or args.v3_pilot or args.v3_full:
             ROOT = Path('runs/v2-multi-01')
             START = Path('runs/v2-kaveh-02/last.pt')
             HISTORY = (*HISTORY, str(START), 'runs/v2-kaveh-02/best.pt')
@@ -414,11 +419,14 @@ if __name__ == '__main__':
             if len(MULTI) != 6 or SIZE != 256:
                 raise ValueError('unexpected multi roster or batch size')
             SEED, STAGE, FINAL = 126432100, 126632100, 126932100
-        if args.v3_pilot:
+        if args.v3_pilot or args.v3_full:
             V3 = True
-            START = args.v3_pilot
+            START = args.v3_pilot or args.v3_full
             ROOT = Path("runs/v3-online-pilot")
             SEED, STAGE, FINAL, ROUNDS = 156432100, 156632100, 156932100, 4
+            if args.v3_full:
+                ROOT = Path("runs/v3-online-full01")
+                SEED, STAGE, FINAL, ROUNDS = 176432100, 176632100, 176932100, 16
             HISTORY = (*HISTORY,"runs/v2-multi-01/last.pt")
         if args.league:
             parent = Path('runs/v2-multi-01')
@@ -477,4 +485,5 @@ if __name__ == '__main__':
     with rollout_pool(int(os.getenv('V2_WORKERS', '8' if FOURTH else '7')), worker_device,
                       limit=int(os.getenv('V2_BATCH', '8' if FOURTH else '1')),
                       wait_ms=float(os.getenv('V2_WAIT_MS', '0'))) as pool:
-        run(pool,args.round3 or FOURTH, heldout=not args.kaveh_10k)
+        run(pool,args.round3 or FOURTH, heldout=not args.kaveh_10k and not (
+            V3 and int(os.getenv("V3_STOP_AFTER_BATCH", str(ROUNDS+1))) <= ROUNDS))

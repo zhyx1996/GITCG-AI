@@ -66,17 +66,18 @@ def main():
     p.add_argument("--supplement",type=Path,action="append",default=[])
     p.add_argument("--audit-only",action="store_true")
     p.add_argument("--frozen",action="store_true")
+    p.add_argument("--compare",action="store_true")
     args=p.parse_args()
+    if args.compare and (args.audit_only or args.frozen):
+        p.error("compare runs all three arms")
     if args.limit<1:
         p.error("positive --limit required")
     torch.manual_seed(73)
-    rng=random.Random(73)
     data=torch.load(CACHE73,map_location="cpu",weights_only=True)
     ids,old=data["ids"],data["vectors"]
     entries=definitions(ASSETS/"piovium-7.3.tar.gz")
     texts=[entries[i][0] for i in ids]
     groups=split(texts,old,ids)
-    train=groups["train"]
     inputs=sources(args.games,args.limit,args.supplement,sha256(CACHE73.read_bytes()).hexdigest(),
                    sha256((ASSETS/"piovium-7.3.tar.gz").read_bytes()).hexdigest())
     banks,audit=sample(inputs,{ids[i]:k for k,v in groups.items() for i in v})
@@ -88,14 +89,26 @@ def main():
     print(audit["coverage"],flush=True)
     if args.audit_only:
         return
+    for mode in (("frozen","last2","full") if args.compare else ("frozen" if args.frozen else "last2",)):
+        out=args.out/mode if args.compare else args.out
+        out.mkdir(exist_ok=True)
+        print("Training",mode,flush=True)
+        torch.manual_seed(73)
+        train_arm(out,mode,random.Random(73),texts,groups,banks,ids,old,data)
+        torch.cuda.empty_cache()
+
+
+def train_arm(out,mode,rng,texts,groups,banks,ids,old,data):
+    train=groups["train"]
     folder=ASSETS/"bge"
     assert sha256((folder/"model.safetensors").read_bytes()).hexdigest()==WEIGHTS
     tok=AutoTokenizer.from_pretrained(folder,local_files_only=True)
     model=AutoModel.from_pretrained(folder,local_files_only=True).cuda().requires_grad_(False)
-    model.encoder.layer[-2:].requires_grad_(not args.frozen)
+    tuned=model if mode=="full" else model.encoder.layer[-2:]
+    tuned.requires_grad_(mode!="frozen")
     heads=nn.ModuleList([nn.Linear(512,len(g)) for g in GROUPS]).cuda()
     preview=nn.Sequential(nn.Linear(536,128),nn.SiLU(),nn.Linear(128,4)).cuda()
-    opt=torch.optim.AdamW([dict(params=model.encoder.layer[-2:].parameters(),lr=1e-5),
+    opt=torch.optim.AdamW([dict(params=tuned.parameters(),lr=1e-5),
                            dict(params=list(heads.parameters())+list(preview.parameters()),lr=.001)])
     labels=[]
     for t in texts:
@@ -116,7 +129,7 @@ def main():
             matrices=[torch.zeros(len(g),len(g)) for g in GROUPS]
             vectors_eval=[]
             damage=damage_n=0
-            model.train(training)
+            model.train(training and mode!="frozen")
             order=groups[part].copy()
             if training:
                 rng.shuffle(order)
@@ -173,17 +186,17 @@ def main():
                     hits=(y[ranks]==y[:,None]).any(1)
                     metrics["recall_at_3"].append(float(hits[eligible].float().mean()) if eligible.any() else None)
             print(metrics,flush=True)
-            with (args.out/"metrics.jsonl").open("a",encoding="utf8") as stream:
+            with (out/"metrics.jsonl").open("a",encoding="utf8") as stream:
                 print(json.dumps(metrics,allow_nan=False),file=stream)
-    if args.frozen:
+    if mode=="frozen":
         return
     model.eval().requires_grad_(False)
     vectors=torch.cat([encode(list(range(i,min(i+16,len(ids))))).cpu() for i in range(0,len(ids),16)])
     u,_,vh=torch.linalg.svd(vectors[train].T@old[train],full_matrices=False)
     aligned=vectors@(u@vh)
-    model.save_pretrained(args.out/"encoder",safe_serialization=True)
-    digest=sha256((args.out/"encoder/model.safetensors").read_bytes()).hexdigest()
-    torch.save(dict(data,vectors=aligned,encoder="gitcg-bge-"+digest,rotation=u@vh),args.out/"pilot.pt")
+    model.save_pretrained(out/"encoder",safe_serialization=True)
+    digest=sha256((out/"encoder/model.safetensors").read_bytes()).hexdigest()
+    torch.save(dict(data,vectors=aligned,encoder="gitcg-bge-"+digest,rotation=u@vh),out/"pilot.pt")
     print("complete",digest,"heldout cosine",(aligned[groups["test"]]*old[groups["test"]]).sum(-1).mean().item(),flush=True)
 
 
