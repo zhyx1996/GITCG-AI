@@ -53,7 +53,7 @@ class Dynamics(nn.Module):
         self.score = nn.Linear(FORECAST_SIZE, 1, bias=False)
         nn.init.zeros_(self.score.weight)
 
-    def correction(self, actions, future, value):
+    def correction(self, actions, future, value, state=None):
         raw, uncertainty = self.forecast(future)
         # Policy gradients must not train the critic or overwrite prediction targets.
         raw = raw.detach()
@@ -67,7 +67,11 @@ class Dynamics(nn.Module):
         parts = boards.unflatten(-1,(3,WIDTH))*((gate[...,:3]*reach).unsqueeze(-1))
         extra = torch.cat((reply.softmax(-1)*reach[...,0:1],combat.softmax(-1)*reach[...,0:1],
                            reach,events[...,0:1].sigmoid()*reach[...,2:3],events[...,1:].sigmoid()),-1)
-        return self.score(torch.cat((parts.flatten(-2),extra*gate[...,3:]),-1)).squeeze(-1)
+        score = self.score(torch.cat((parts.flatten(-2),extra*gate[...,3:]),-1)).squeeze(-1)
+        fusion = getattr(self, "fusion", None)
+        if fusion is not None and fusion.enabled:
+            score = score + fusion(actions, state, future, features, current, uncertainty)
+        return score
 
     def forward(self, actions, state, keep):
         context = self.board(state)
@@ -131,7 +135,7 @@ class V3Policy(LedgerPolicy):
         keep = torch.cat((inputs['enc_keep'], inputs['res_owner'].ne(0), inputs['ledger_keep']), 1)
         future, immediate = self.dynamics(actions, state, keep)
         scores, value, count = outputs
-        scores = scores + self.dynamics.correction(actions, future, value)
+        scores = scores + self.dynamics.correction(actions, future, value, state)
         result = (scores.masked_fill(~inputs['act_keep'], -torch.inf), value, count)
         if return_tokens:
             # Reuse the projection on the first block for immediate labels only.
@@ -168,7 +172,7 @@ def transitions(rows):
     return pairs
 
 
-def horizon_loss(model, future, chosen, rows):
+def horizon_loss(model, future, chosen, rows, *, early_scale=None):
     pred, error = model.dynamics.forecast(future[torch.arange(len(rows),device=future.device),chosen])
     pred = pred.float()
     labels = [r.get("horizons_v2", r.get("horizons_v1",{})) for r in rows]
@@ -187,7 +191,15 @@ def horizon_loss(model, future, chosen, rows):
             target[n,:len(y)] = pred.new_tensor(y)
             mask[n,:len(y)] = 1
         mae = ((board.detach()-target).abs()*mask).sum(-1)/mask.sum(-1)
-        losses[key] = ((F.smooth_l1_loss(board,target,beta=.1,reduction="none")*mask).sum(-1)/mask.sum(-1)).mean()
+        per_row = (F.smooth_l1_loss(board,target,beta=.1,reduction="none")*mask).sum(-1)/mask.sum(-1)
+        if key == "round" and early_scale is not None:
+            # Only downweight board targets when ending before the opponent.
+            weights = pred.new_tensor([
+                early_scale if not rows[j]["global"]["opp_ended_round"]
+                and rows[j]["legal_actions"][rows[j]["chosen"]]["verb"] == "end_round"
+                else 1. for j in ids])
+            per_row = per_row * weights
+        losses[key] = per_row.mean()
         losses[key] += .1 * F.mse_loss(error[ids,i].float(),mae)
     for key,start in (("reply",3*WIDTH),("combat",3*WIDTH+6)):
         ids = [j for j,r in enumerate(labels) if key in r]

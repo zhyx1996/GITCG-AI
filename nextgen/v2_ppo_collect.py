@@ -119,6 +119,7 @@ def play(job):
         if meta["seat"] != seat or meta["method"] == "forced":
             continue
         require("old_logp" in meta, "missing full-policy behavior probability")
+        row.pop("settlement31", None)
         row["old_logp"] = meta["old_logp"]
         row["sampling_top_p"] = meta.get("sampling_top_p")
         row["outcome"] = outcome

@@ -173,4 +173,7 @@ def ledger_batch(rows, catalog, *, state_only=False, indexed=False):
             keep[index, slot] = True
     inputs.update(base_effect=effects, ledger_card=indices.unsqueeze(-1) if indexed else catalog.features[indices], ledger_counts=counts,
                   ledger_keep=keep, ledger_flags=torch.tensor(flags, dtype=torch.float))
+    if not state_only and any("pay31" in row for row in rows):
+        from .v31 import add_payments
+        add_payments(rows, inputs)
     return inputs

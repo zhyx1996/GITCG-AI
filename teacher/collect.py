@@ -212,6 +212,16 @@ class Seat(Baseline):
                     legal=len(moves), public_events=len(self.public))
         chosen, source = self.run.decide(row, self.public, flags, meta, self.enabled)
         reply = response_for(moves, chosen)
+        if "payment31" in meta:
+            from bridge import check_payment, costs
+            raw = moves[chosen]["action"]
+            paid = meta["payment31"]
+            check_payment(costs(raw.get("required_cost", [])), paid,
+                          obs["player"][self.seat].get("dice", []))
+            tune = raw.get("elemental_tuning")
+            if tune is not None and not tune.get("allow_tuning_any_dice"):
+                require(len(paid)==1 and paid[0] not in (8,tune["target_dice"]), "invalid tuning")
+            reply["used_dice"] = paid
         self.past.append(memory_event(row, chosen))
         meta.update(source=source, chosen=chosen, verb=row["legal_actions"][chosen]["verb"],
                     engine_index=reply["chosen_action_index"], used_dice=reply["used_dice"])

@@ -32,6 +32,19 @@ def distribution(logits, legal, *, temperature=1., top_k=None, fraction=None, to
     return torch.zeros_like(scores).scatter(1, indices, ordered.softmax(-1))
 
 
+def payment_distribution(logits, legal, bases, action_mask, top_p):
+    """Truncate whole actions by marginal probability, preserving conditional payments."""
+    joint = logits.float().masked_fill(~legal, -torch.inf).softmax(-1)
+    if top_p == 1:
+        return joint
+    mass = joint.new_zeros(action_mask.shape).scatter_add_(1,bases,joint)
+    marginal = distribution(mass.clamp_min(torch.finfo(mass.dtype).tiny).log(),
+                            action_mask,top_p=top_p)
+    keep = marginal.gather(1,bases) > 0
+    filtered = joint * keep
+    return filtered / filtered.sum(-1,keepdim=True)
+
+
 def choose(logits, legal, *, greedy=False, generator=None, **options):
     p = distribution(logits, legal, **options)
     idx = p.argmax(-1) if greedy else torch.multinomial(p, 1, generator=generator).squeeze(-1)

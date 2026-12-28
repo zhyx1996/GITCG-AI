@@ -65,7 +65,7 @@ def values_for(model, rows, catalog, device, batch_size):
         group = rows[start:start + batch_size]
         features = expand(ledger_batch(group, catalog, indexed=True), catalog, device)
         scores, value, _ = model(**features)
-        chosen = torch.tensor([row["chosen"] for row in group], device=device)
+        chosen = torch.tensor([row.get("joint_chosen",row["chosen"]) for row in group], device=device)
         old = torch.tensor([row["old_logp"] for row in group], device=device)
         actual = torch.distributions.Categorical(logits=scores.float()).log_prob(chosen)
         worst = (actual-old).abs().max().item()
@@ -105,8 +105,13 @@ def preview_loss(model, actions, tokens, rows, device):
     return numeric + binary, len(labels)
 
 
+B_WEIGHTS = dict(chain=1., **{"return":.5}, round=.8, reply=.05, combat=.2,
+                 first=.1, reach=.1, outcome=.1)
+EARLY_ROUND = .3
+
+
 def update(model, optimizer, rows, advantages, catalog, device, batch_size, preview_weight,
-           *, imitation=None, bc_weight=0., clip=.2, kl_limit=None):
+           *, imitation=None, bc_weight=0., clip=.2, kl_limit=None, stage_b=False):
     order = list(range(len(rows)))
     random.shuffle(order)
     stats = {"loss": 0.0, "clip": 0.0, "kl": 0.0, "preview": 0.0, "labels": 0}
@@ -121,7 +126,7 @@ def update(model, optimizer, rows, advantages, catalog, device, batch_size, prev
             indices = block[offset:offset + 64]
             group = [rows[index] for index in indices]
             features = expand(ledger_batch(group, catalog, indexed=True), catalog, device)
-            chosen = torch.tensor([row["chosen"] for row in group], device=device)
+            chosen = torch.tensor([row.get("joint_chosen",row["chosen"]) for row in group], device=device)
             old_logp = torch.tensor([row["old_logp"] for row in group], device=device)
             target = torch.tensor([row["outcome"] for row in group], dtype=torch.float32, device=device)
             advantage = torch.tensor([advantages[index] for index in indices], dtype=torch.float32, device=device)
@@ -130,9 +135,16 @@ def update(model, optimizer, rows, advantages, catalog, device, batch_size, prev
                     from .v3 import horizon_loss
                     ((scores,value,_),actions,tokens),future = model(
                         **features,return_tokens=True,return_future=True)
-                    heads = horizon_loss(model,future,chosen,group)
-                    forecast_loss = sum(v*(1 if k in ("chain","return","round") else .1)
-                                        for k,v in heads.items())
+                    heads = horizon_loss(model,future,chosen,group, early_scale=EARLY_ROUND if stage_b else None)
+                    if stage_b:
+                        forecast_loss = sum(v*B_WEIGHTS[k] for k,v in heads.items())
+                    elif hasattr(model,"payment"):
+                        from .v31 import auxiliary, WEIGHTS
+                        heads.update(auxiliary(model,future,chosen,group,catalog))
+                        forecast_loss = sum(v*WEIGHTS[k] for k,v in heads.items())
+                    else:
+                        forecast_loss = sum(v*(1 if k in ("chain","return","round") else .1)
+                                            for k,v in heads.items())
                     stats["forecast"] = stats.get("forecast",0.) + forecast_loss.detach().item()*len(group)
                 else:
                     (scores, value, _), actions, tokens = model(**features, return_tokens=True)
@@ -142,7 +154,13 @@ def update(model, optimizer, rows, advantages, catalog, device, batch_size, prev
                 policy_loss = -torch.minimum(ratio * advantage, clipped * advantage).mean()
                 value_loss = F.binary_cross_entropy_with_logits(value.float(), target)
                 entropy = torch.distributions.Categorical(logits=scores.float()).entropy().mean()
-                aux, labels = preview_loss(model, actions, tokens, group, device)
+                if hasattr(model, "dice_projection"):
+                    # Remove the entropy reward solely due to more payment combinations.
+                    if "pay_data" in features:
+                        entropy = entropy + (scores.float().softmax(-1)*features["pay_data"][...,1]).sum(-1).mean()
+                    aux, labels = scores.new_zeros(()), 0
+                else:
+                    aux, labels = preview_loss(model, actions, tokens, group, device)
                 loss = policy_loss + 0.5 * value_loss - 0.01 * entropy + preview_weight * aux
                 if hasattr(model, "dynamics"):
                     loss = loss + .1*forecast_loss

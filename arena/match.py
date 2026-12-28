@@ -50,6 +50,14 @@ class Player(Seat):
         super().on_notify(notification)
         try:
             self.ledger.notify(notification, self.seat)
+            if self.run.boundaries is not None and self.latest.phase in (2,4) and (
+                    self.latest.phase == 4 or not self.run.generic_payments):
+                from nextgen.settlement import snapshot
+                turn = self.latest.round_number
+                key = (self.seat, turn, "before") if self.latest.phase == 4 else (self.seat, turn-1, "after")
+                if key not in self.run.boundaries and (self.latest.phase == 4 or
+                        (self.seat,turn-1,"before") in self.run.boundaries):
+                    self.run.boundaries[key] = snapshot(self.latest,self.seat)
         except Exception as exc:
             self.errors.append(("card ledger", type(exc).__name__))
         if self.run.recorder is None:return
@@ -70,9 +78,12 @@ class Player(Seat):
             if self.run.recorder is not None:
                 self.run.recorder.mark()
                 self.run.snapshots.append(public_state(self.run.viewer.latest))
+            if self.run.boundaries is not None and not self.run.generic_payments:
+                from nextgen.settlement import identities
+                self.run.boundaries["refs",len(self.pending)] = identities(self.latest,self.seat)
             reply = self.act(req)
             self.ledger.after_choice(self.pending[-1], self.pending[-1]["chosen"])
-            if getattr(self.run, "preview_labels", False):
+            if getattr(self.run, "preview_labels", False) and not self.run.generic_payments:
                 from nextgen.preview import extract
                 row = self.pending[-1]
                 row["preview_v1"] = extract(req, player_view(self.latest, self.seat), self.seat)
@@ -173,7 +184,11 @@ class Match(Run):
         kind,bot=self.names[seat],self.bots[seat]
         row['public_history']=list(events)
         moves=row['legal_actions']
-        if len(moves)==1:i,reason=0,'forced'
+        if kind == "transformer" and bot.payments_enabled:
+            from nextgen.payments import generic_options, payment_options
+            row["payment_version"] = bot.payment_version
+            row["pay31"] = (generic_options if bot.payment_version == 32 else payment_options)(row)
+        if len(row.get("pay31",moves))==1:i,reason=0,'forced'
         elif kind=='rule':i,reason=rule(moves),'rule'
         elif kind=='human':
             i,reason=bot.choice,'human'
@@ -182,6 +197,9 @@ class Match(Run):
             reason='agent'
         elif kind=='transformer':
             i=bot.decide(dict(schema=VERSION,request_id=meta['step'],row=row))['action']
+            if "pay31" in row:
+                row["joint_chosen"] = i
+                i, meta["payment31"], _, _ = row["pay31"][i]
             reason='checkpoint/top-p' if bot.trained else 'random-init/top-p'
             # Log the actual behavior probability after nucleus filtering.
             meta.update(sampling_top_p=bot.top_p, sampling_logp=bot.last_logp)
@@ -214,7 +232,7 @@ def frame(row,meta,move):
     if verb=='switch':label+=' · '+s['characters'][int(move['target'].split('/')[-1])]['name']
     return dict(seat=seat,teams=teams,label=label,round=s['round'],step=meta['step'],cost=move['features']['dice_cost'])
 
-def match(names,decks,seed,out,api=None,checkpoint=None,*,headless=False,selfplay=False,learner=None,rival=None,strategies=None,controller=None,no_shuffle=False,full_policy=False,preview_labels=False,duel_weights=None,human=None,preparation_out=None,record_order=False):
+def match(names,decks,seed,out,api=None,checkpoint=None,*,headless=False,selfplay=False,learner=None,rival=None,strategies=None,controller=None,no_shuffle=False,full_policy=False,preview_labels=False,duel_weights=None,human=None,preparation_out=None,record_order=False,eval_top_p=.8):
     if human is not None and (not headless or names != ["human", "transformer"] or not checkpoint):
         raise ValueError("human play requires a local Transformer checkpoint")
     if duel_weights is not None:
@@ -272,7 +290,7 @@ def match(names,decks,seed,out,api=None,checkpoint=None,*,headless=False,selfpla
                 if duel_weights is not None:
                     weights = duel_weights[len(run.bots)]
                 b=Inference(seed+len(run.bots)*1000003 if training or duel_weights else seed,weights,
-                            top_p=1. if training or full_policy else .8)
+                            top_p=1. if training or full_policy else eval_top_p)
             elif n=='bettergi':
                 if not strategies or not strategies[len(run.bots)]:
                     raise ValueError('bettergi requires a strategy for each seat')
@@ -285,7 +303,8 @@ def match(names,decks,seed,out,api=None,checkpoint=None,*,headless=False,selfpla
             initial_order=[]
             for deck in decks:
                 order=list(deck["cards"])
-                shuffle.shuffle(order)
+                if not no_shuffle:
+                    shuffle.shuffle(order)
                 initial_order.append(order)
             decks=[{**deck,"cards":order} for deck,order in zip(decks,initial_order)]
         cp=CreateParam(*(DeckPool.to_deck(d) for d in decks),version=RULES)
@@ -296,6 +315,10 @@ def match(names,decks,seed,out,api=None,checkpoint=None,*,headless=False,selfpla
             cp.set_attr(low_level.ATTR_CREATEPARAM_NO_SHUFFLE_1,1)
         cp.set_attr(low_level.ATTR_STATE_CONFIG_RANDOM_SEED,seed)
         game=Game(create_param=cp)
+        run.generic_payments = any(isinstance(bot,Inference) and bot.payment_version == 32
+                                   for bot in (run.bots if learner is None else [run.bots[learner]]))
+        run.boundaries = {} if preview_labels and any(
+            isinstance(bot,Inference) and bot.payments_enabled for bot in run.bots) else None
         run.preparation=[]
         errors,pending=[],[]
         players=[Player(i,errors,run,'match',True,pending) for i in range(2)]
@@ -323,6 +346,9 @@ def match(names,decks,seed,out,api=None,checkpoint=None,*,headless=False,selfpla
                 preparation_out.extend(run.preparation)
             if not headless:
                 (out/"preparation.jsonl").write_text("".join(compact(r)+"\n" for r in run.preparation),"utf8")
+        if run.boundaries is not None:
+            from nextgen.settlement import annotate
+            annotate(pending, run.boundaries)
         if headless:return report,pending
         (out/'report.json').write_text(compact(report),'utf8')
         (out/'decisions.jsonl').write_text(''.join(compact(r)+'\n' for r in pending),'utf8')

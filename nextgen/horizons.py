@@ -57,8 +57,16 @@ def targets(rows, *, complete=False, detailed=True):
                 act = r["legal_actions"][r["chosen"]]
                 if not act["features"].get("fast"):
                     label["combat"] = VERBS.index(act["verb"]) if act["verb"] in VERBS else 5
+                if "pay31" in rows[i] and rows[i].get("payment_version") != 32 and act["verb"] == "use_skill" and act.get("action_id"):
+                    label["skill"] = act["action_id"]
             if own and 'chain' in label and 'return' not in label:
                 label['return'] = board(j,seat)
+        if "settlement31" in rows[i]:
+            boundary = dict(rows[i]["settlement31"])
+            end_board = boundary.pop("end_board", None)
+            if end_board is not None:
+                label.setdefault("chain", end_board)
+            label.update(boundary)
         if detailed and (complete or "round" in label):
             label["reach"] = [int(k in label) for k in ("chain","return","round")]
     return out

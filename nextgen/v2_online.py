@@ -54,6 +54,12 @@ SPECIAL = None
 MULTI = None
 LEAGUE = None
 V3 = False
+V31 = False
+V32 = False
+V33 = False
+STAGE_B = False
+ADAPT = None
+ADAPT_RUN = False
 
 
 def curriculum(arena, rng):
@@ -75,6 +81,12 @@ def curriculum(arena, rng):
 
 
 def schedule(n, arena):
+    if V32:
+        from . import v32_pool
+        from .deck_league import retired_before
+        yield from v32_pool.schedule(n, arena, weights, SEED, v32_pool.roster(MULTI),
+                                     retired_before(ROOT,n), strong=V33, stage_b=STAGE_B)
+        return
     if LEAGUE:
         from .v2_league import schedule as league_jobs
         yield from league_jobs(n, arena, weights, SEED, MULTI, LEAGUE, HISTORY)
@@ -233,7 +245,7 @@ def worker_device():
 
 def run(pool, third=False, heldout=True):
     arena = DeckPool()
-    catalog = train.Catalog()
+    catalog = ADAPT.catalog if ADAPT is not None else train.Catalog()
     expert = ExpertBatches(catalog, 1.)
     dsh = [] if third else [r for split,_,pairs in mcp_examples(DSH) if split=='train' for r,_ in pairs
            if r['outcome']==1 and len(r['legal_actions'])>1]
@@ -255,13 +267,23 @@ def run(pool, third=False, heldout=True):
         assert len(dsh)==411
     if V3:
         from .v3 import V3Policy
-        model = V3Policy().cuda().eval()
+        if V33:
+            from .v33 import V33Policy
+            model = V33Policy().cuda().eval()
+        elif V32:
+            from .v32 import V32Policy
+            model = V32Policy().cuda().eval()
+        elif V31:
+            from .v31 import V31Policy
+            model = V31Policy().cuda().eval()
+        else:
+            model = V3Policy().cuda().eval()
     else:
         model = train.LedgerPolicy().cuda().eval()
     if V3:
         groups = [[],[]]
         for key,param in model.named_parameters():
-            groups[int(not key.startswith(("dynamics.","deck_token.","retention.")))].append(param)
+            groups[int(not key.startswith(("dynamics.","deck_token.","retention.","payment.","dice_projection.")))].append(param)
         opt = torch.optim.AdamW([dict(params=groups[0],lr=3e-5),dict(params=groups[1],lr=3e-6)],fused=True)
     else:
         opt = torch.optim.AdamW(model.parameters(), lr=6e-6 if FOURTH else 3e-6, fused=True)
@@ -274,7 +296,12 @@ def run(pool, third=False, heldout=True):
         if digest(weights(len(metrics))) != metrics[-1]['sha']:
             raise RuntimeError('resume mismatch')
         del state
-    model.load_state_dict(torch.load(weights(len(metrics)), map_location='cpu', weights_only=True))
+    state = torch.load(weights(len(metrics)), map_location='cpu', weights_only=True)
+    if V33 and not metrics:
+        model.inherit(state)
+    else:
+        model.load_state_dict(state)
+    del state
     if heldout and FIFTH and not metrics:
         assess(pool, arena, 0, True)
     best, score = 0, -1
@@ -285,7 +312,8 @@ def run(pool, third=False, heldout=True):
         if FOURTH and time.time() > float(os.getenv('V2_END','inf')):
             print('session budget reached, saved through',len(metrics),flush=True)
             return
-        if n % (2 if SPECIAL else 4) == 0:
+        sparse = V31 or V32 or ADAPT_RUN
+        if n % (2 if SPECIAL else 16 if sparse else 4) == 0 or (sparse and n == 4):
             result = assess(pool, arena, n)
             if n == 0:
                 initial_score = result['score']
@@ -305,6 +333,10 @@ def run(pool, third=False, heldout=True):
             continue
         start = time.time()
         games = collect_batch(pool, arena, n)
+        if V32:
+            from .deck_league import record
+            from .v32_pool import legacy_pool, roster
+            record(ROOT,n+1,games,legacy_pool(arena,roster(MULTI)))
         # A completed batch is durable even if the following update is
         # interrupted. On resume, reuse its files; only rollouts that are
         # still missing from the frozen manifest are sampled again.
@@ -315,7 +347,13 @@ def run(pool, third=False, heldout=True):
             model.requires_grad_(False)
             for branch in (model.dynamics, model.deck_token, model.retention, model.value):
                 branch.requires_grad_(True)
-            if n:
+            if V31:
+                model.payment.requires_grad_(True)
+            if V32:
+                model.dice_projection.requires_grad_(True)
+            if ADAPT_RUN:
+                model.text.requires_grad_(True)
+            if n or ADAPT_RUN:
                 for branch in (model.encoder[-2:],model.decoder,model.policy,model.action_num,
                                model.verb,model.phase,model.query,model.target_step):
                     branch.requires_grad_(True)
@@ -332,11 +370,15 @@ def run(pool, third=False, heldout=True):
             x = train.expand(train.ledger_batch(group,catalog,indexed=True),catalog,'cuda')
             return F.cross_entropy(policy(**x)[0],torch.tensor([r['chosen'] for r in group],device='cuda'))
         bc = .01 if third else .01 + .01*max(0,1-n/32)
+        if V32:
+            from .v32_pool import warmup
+            warmup(opt,n)
+            applied_lr = [g["lr"] for g in opt.param_groups]
         passes = []
         for _ in range(2 if FOURTH else 1):
             stats = train.update(model,opt,rows,adv,catalog,'cuda',256,.10,
                                  imitation=imitation,bc_weight=bc,clip=.10 if FOURTH else .2,
-                                 kl_limit=.003 if FOURTH else None)
+                                 kl_limit=.003 if FOURTH else None, stage_b=STAGE_B)
             passes.append(dict(stats))
             if stats.get('stopped'):
                 break
@@ -344,7 +386,12 @@ def run(pool, third=False, heldout=True):
             stats['passes'] = passes
         if stats['kl'] > .003 or stats.get('stopped'):
             for params in opt.param_groups:
+                if V32:
+                    params["warmup_base"] = max(1e-6,params["warmup_base"]*.5)
                 params['lr'] = max(1e-6,params['lr']*.5) if FOURTH else params['lr']*.5
+        if V32:
+            stats["applied_lr"] = applied_lr
+            warmup(opt,n+1)
         stats['next_lr'] = opt.param_groups[0]['lr']
         torch.save(model.state_dict(),weights(n+1))
         record = dict(batch=n+1,games=(n+1)*SIZE,decisions=len(rows),error=err,bc_weight=bc,
@@ -377,12 +424,31 @@ if __name__ == '__main__':
     group.add_argument('--round5', action='store_true')
     group.add_argument('--kaveh', action='store_true')
     group.add_argument('--kaveh-10k', action='store_true')
+    group.add_argument("--v32-b",type=Path,metavar="V32_ADAPTED_LAST")
+    group.add_argument("--v33",type=Path,metavar="V32_ADAPTED_LAST")
+    group.add_argument("--v32",type=Path,metavar="MIGRATED_CHECKPOINT")
+    group.add_argument("--v31",type=Path,metavar="MIGRATED_CHECKPOINT")
     group.add_argument("--v3-pilot",type=Path,metavar="WARM_CHECKPOINT")
     group.add_argument("--v3-full",type=Path,metavar="WARM_CHECKPOINT",
                        help="4096-game V3 run with separate seeds and checkpoints")
     group.add_argument('--multi', action='store_true')
     group.add_argument('--league', action='store_true')
+    parser.add_argument("--adapt-bge", choices=("last2", "full", "stock"))
+    parser.add_argument("--check-adapt", action="store_true")
     args = parser.parse_args()
+    ADAPT_RUN = bool(args.adapt_bge)
+    if args.check_adapt and not ADAPT_RUN:
+        parser.error("--check-adapt requires --adapt-bge")
+    V33 = args.v33 is not None
+    STAGE_B = args.v32_b is not None
+    if STAGE_B and args.adapt_bge != "last2":
+        parser.error("--v32-b requires --adapt-bge last2")
+    if V33 and args.adapt_bge != "last2":
+        parser.error("--v33 requires --adapt-bge last2")
+    if ADAPT_RUN and not (args.v3_full or args.v32 or V33 or STAGE_B):
+        parser.error("--adapt-bge requires --v3-full or --v32")
+    V31 = args.v31 is not None
+    V32 = args.v32 is not None or V33 or STAGE_B
     sixth = not legacy
     if args.round3:
         ROOT = Path('runs/v2-online-03')
@@ -411,7 +477,7 @@ if __name__ == '__main__':
         START = Path("runs/v2-online-05/last.pt")
         HISTORY = (*HISTORY, str(START))
         SEED, STAGE, FINAL = 96432100, 96632100, 96932100
-        if args.multi or args.v3_pilot or args.v3_full:
+        if args.multi or args.v3_pilot or args.v3_full or V31 or V32:
             ROOT = Path('runs/v2-multi-01')
             START = Path('runs/v2-kaveh-02/last.pt')
             HISTORY = (*HISTORY, str(START), 'runs/v2-kaveh-02/best.pt')
@@ -419,14 +485,20 @@ if __name__ == '__main__':
             if len(MULTI) != 6 or SIZE != 256:
                 raise ValueError('unexpected multi roster or batch size')
             SEED, STAGE, FINAL = 126432100, 126632100, 126932100
-        if args.v3_pilot or args.v3_full:
+        if args.v3_pilot or args.v3_full or V31 or V32:
             V3 = True
-            START = args.v3_pilot or args.v3_full
+            START = args.v3_pilot or args.v3_full or args.v31 or args.v32 or args.v33 or args.v32_b
             ROOT = Path("runs/v3-online-pilot")
             SEED, STAGE, FINAL, ROUNDS = 156432100, 156632100, 156932100, 4
             if args.v3_full:
                 ROOT = Path("runs/v3-online-full01")
                 SEED, STAGE, FINAL, ROUNDS = 176432100, 176632100, 176932100, 16
+            if V31:
+                ROOT = Path("runs/v31-online-01")
+                SEED, STAGE, FINAL, ROUNDS = 196432100, 196632100, 196932100, 64
+            if V32:
+                ROOT = Path("runs/v32-online-01")
+                SEED, STAGE, FINAL, ROUNDS = 216432100, 216632100, 216932100, 64
             HISTORY = (*HISTORY,"runs/v2-multi-01/last.pt")
         if args.league:
             parent = Path('runs/v2-multi-01')
@@ -463,18 +535,61 @@ if __name__ == '__main__':
         if RULES != train.Catalog().rules or RULES != "v7.3.0":
             raise RuntimeError("training rules mismatch")
         skill_effects(True)
+        if ADAPT_RUN:
+            from .adapt_cache import AdaptCache
+            if V33 or STAGE_B:
+                ROOT = Path("runs/v32-adapt-01-last2")
+                parent = json.loads((ROOT/"environment.json").read_bytes())
+                if len(json.loads((ROOT/"metrics.json").read_bytes())) != parent["rounds"]:
+                    raise ValueError("V3.2 adaptation incomplete")
+            if digest(START) != json.loads((ROOT/"metrics.json").read_bytes())[-1]["sha"]:
+                raise ValueError(f"expected Last from {ROOT}")
+            if STAGE_B:
+                ROOT = Path("runs/v32-b-01")
+                SEED, STAGE, FINAL, ROUNDS = 296432100, 296632100, 296932100, 64
+            elif V33:
+                ROOT = Path("runs/v33-pilot-01")
+                SEED, STAGE, FINAL, ROUNDS = 276432100, 276632100, 276932100, 16
+            elif V32:
+                ROOT = Path("runs") / ("v32-adapt-01-" + args.adapt_bge)
+                SEED, STAGE, FINAL, ROUNDS = 256432100, 256632100, 256932100, 16
+            else:
+                ROOT = Path("runs") / ("v3-adapt-01-" + args.adapt_bge)
+                SEED, STAGE, FINAL = 236432100, 236632100, 236932100
+            if args.adapt_bge != "stock":
+                ADAPT = AdaptCache(Path("runs/bge-formal01")/args.adapt_bge/"pilot.pt", ROOT, START)
+            if (V33 or STAGE_B) and ADAPT.sha != parent["cards"]:
+                raise ValueError("Adaptation must retain parent card vectors")
+            if int(os.getenv("V2_BATCH", "8")) < 2:
+                raise ValueError("require V2_BATCH >= 2")
         stamp = ROOT/"environment.json"
         env = dict(rules=RULES, start=digest(START), cards=digest(CACHE73),
                    definitions=digest(ASSETS/"piovium-7.3.tar.gz"))
         if MULTI:
             env.update(roster=MULTI, rounds=ROUNDS, seed=SEED)
+        if V32:
+            from . import v32_pool
+            env.update(screening="legacy-pre7-v1",training_decks=v32_pool.roster(MULTI),opponents=v32_pool.B_COUNTS if STAGE_B else v32_pool.STRONG_COUNTS if V33 else v32_pool.COUNTS,
+                       history={p:digest(Path(p)) for p in v32_pool.HISTORY},
+                       warmup=list(v32_pool.WARMUP))
         if LEAGUE:
             from .v2_league import PAIRS
             env.update(extra=LEAGUE,pairs=PAIRS,history={p:digest(Path(p)) for p in HISTORY})
         if SPECIAL:
             env.update(deck=SPECIAL, rounds=ROUNDS, seed=SEED)
+        if ADAPT_RUN:
+            env.update(base_cards=env["cards"], cards=ADAPT.sha if ADAPT else env["cards"],
+                       arm=args.adapt_bge, stage=STAGE, final=FINAL,
+                       history={p:digest(Path(p)) for p in (v32_pool.B_HISTORY if STAGE_B else v32_pool.HISTORY if V32 else HISTORY)})
+            if STAGE_B:
+                env.update(forecast_weights=train.B_WEIGHTS, early_round=train.EARLY_ROUND)
+            if ROOT.exists() and not stamp.exists() and any(ROOT.iterdir()):
+                raise ValueError("unidentified adaptation output")
         if stamp.exists() and json.loads(stamp.read_bytes()) != env:
             raise RuntimeError("training environment changed")
+        if args.check_adapt:
+            print(ROOT, env["cards"], env["start"])
+            sys.exit(0)
         ROOT.mkdir(parents=True,exist_ok=True)
         write_json(stamp,env)
         print(env,flush=True)
@@ -484,6 +599,6 @@ if __name__ == '__main__':
     print(torch.cuda.get_device_name(),flush=True)
     with rollout_pool(int(os.getenv('V2_WORKERS', '8' if FOURTH else '7')), worker_device,
                       limit=int(os.getenv('V2_BATCH', '8' if FOURTH else '1')),
-                      wait_ms=float(os.getenv('V2_WAIT_MS', '0'))) as pool:
+                      wait_ms=float(os.getenv('V2_WAIT_MS', '0')), adapt=ADAPT) as pool:
         run(pool,args.round3 or FOURTH, heldout=not args.kaveh_10k and not (
             V3 and int(os.getenv("V3_STOP_AFTER_BATCH", str(ROUNDS+1))) <= ROUNDS))

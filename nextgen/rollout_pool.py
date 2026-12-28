@@ -13,7 +13,7 @@ import subprocess
 import numpy as np
 import torch
 from agents import inference
-from nextgen.sampling import distribution
+from nextgen.sampling import distribution, payment_distribution
 from nextgen.v2_ppo_train import CARD_KEYS
 
 
@@ -25,7 +25,21 @@ def attach(endpoints):
 def collate(items):
     # Both entity/action lengths and the number of targets can differ.
     for key in dict.fromkeys(k for row in items for k in row):
-        if key in ("option_vectors","retained"):
+        if key in ("pay_data","pay_keep"):
+            pay_width = next(row["pay_data"].shape[1] for row in items if "pay_data" in row)
+            arrays = []
+            for row in items:
+                n = len(row["act_keep"])
+                if key in row:
+                    arrays.append(row[key])
+                elif key == "pay_keep":
+                    arrays.append(row["act_keep"])
+                else:
+                    identity = np.zeros((n, pay_width), dtype=np.float32)
+                    identity[:,0] = np.arange(n)
+                    identity[:,2:] = -1
+                    arrays.append(identity)
+        elif key in ("option_vectors","retained"):
             width = 512 if key=="option_vectors" else 8
             arrays = [row[key] if key in row else np.zeros((len(row["act"]),width),dtype=np.float32)
                       for row in items]
@@ -48,6 +62,8 @@ class DeviceServer:
         self.models = OrderedDict()
         self.generators = defaultdict(OrderedDict)
         self.table = None
+        self.adapt = None
+        self.tuned_table = None
         self.stop = threading.Event()
         self.stats = Counter()
         self.thread = threading.Thread(target=self.serve, daemon=True)
@@ -70,11 +86,16 @@ class DeviceServer:
         model, catalog = self.load(key)
         if self.table is None:
             self.table = catalog.features.to(self.device)
+        table = self.table
+        if self.adapt is not None and self.adapt.uses_tuned(key[0]):
+            if self.tuned_table is None:
+                self.tuned_table = self.adapt.catalog.features.to(self.device)
+            table = self.tuned_table
         start = time.perf_counter()
         rows = [r[-1] for r in requests]
         x = {k: v.to(self.device, non_blocking=True) for k,v in collate(rows)}
         for k in CARD_KEYS.intersection(x):
-            x[k] = self.table[x[k].squeeze(-1).long()]
+            x[k] = table[x[k].squeeze(-1).long()]
         scores = model(**x)[0].float()
         # Keep the original candidate count and a private RNG per game and seat.
         picks = []
@@ -86,9 +107,16 @@ class DeviceServer:
                 if len(streams) > 2:
                     streams.popitem(last=False)
             streams.move_to_end(token)
-            n = len(row['act_keep'])
+            n = len(row.get("pay_keep",row['act_keep']))
             logits = scores[i:i+1,:n]
-            prob = logits.softmax(-1) if top_p == 1 else distribution(logits, x['act_keep'][i:i+1,:n], top_p=top_p)
+            if top_p == 1:
+                prob = logits.softmax(-1)
+            elif "pay_data" in row and hasattr(model,"dice_projection"):
+                prob = payment_distribution(logits,x["pay_keep"][i:i+1,:n],
+                                            x["pay_data"][i:i+1,:n,0].long(),
+                                            x["act_keep"][i:i+1],top_p)
+            else:
+                prob = distribution(logits,x.get("pay_keep",x["act_keep"])[i:i+1,:n],top_p=top_p)
             idx = torch.multinomial(prob, 1, generator=streams[token])
             picks.append(torch.cat((idx.float(),prob.gather(1,idx).log()),1))
         result = torch.cat(picks).tolist()
@@ -144,8 +172,10 @@ class DeviceServer:
 
 
 @contextmanager
-def rollout_pool(workers, initializer, *, limit=1, wait_ms=1, devices=None):
+def rollout_pool(workers, initializer, *, limit=1, wait_ms=1, devices=None, adapt=None):
     ctx = mp.get_context('spawn')
+    if adapt is not None and limit < 2:
+        raise ValueError("adaptation requires indexed rollout workers")
     if limit == 1:
         with ProcessPoolExecutor(workers, mp_context=ctx, initializer=initializer) as pool:
             yield pool
@@ -161,6 +191,7 @@ def rollout_pool(workers, initializer, *, limit=1, wait_ms=1, devices=None):
     servers = [DeviceServer(device,[p[0] for p in pairs[i::len(devices)]],limit,wait_ms/1000)
                for i,device in enumerate(devices[:workers])]
     for server in servers:
+        server.adapt = adapt
         server.thread.start()
     try:
         with ProcessPoolExecutor(workers, mp_context=ctx, initializer=attach, initargs=(endpoints,)) as pool:

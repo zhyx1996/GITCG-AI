@@ -176,6 +176,8 @@ def encode_view(seat, obs, candidates, *, allow_legend=False):
             require(len(payment) == 1 and (data.get("allow_tuning_any_dice") or
                     payment[0] not in (8, data["target_dice"])), "invalid tuning payment")
             action.update(source=source["ref"], element=element(data["target_dice"]))
+            if data.get("allow_tuning_any_dice"):
+                action["allow_tuning_any_dice"] = True
         if targets:
             action["target"] = targets[0]
             if len(targets) > 1:

@@ -32,6 +32,11 @@ class ArenaTest(unittest.TestCase):
                                       Path(tmp) / "replay", headless=True, no_shuffle=True)
             self.assertEqual(rows, same_rows)
             self.assertEqual((first["winner"], first["steps"]), (replay["winner"], replay["steps"]))
+            recorded, again = match(["rule", "rule"], ordered, 2026,
+                                    Path(tmp) / "again", headless=True,
+                                    no_shuffle=True, record_order=True)
+            self.assertEqual(recorded["initial_order"], first["initial_order"])
+            self.assertEqual(again, rows)
 
     def test_headless(self):
         with tempfile.TemporaryDirectory() as tmp:

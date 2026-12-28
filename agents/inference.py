@@ -10,7 +10,7 @@ import torch
 from nextgen.catalog import Catalog
 from nextgen.features import batch
 from nextgen.policy import Policy
-from nextgen.sampling import choose
+from nextgen.sampling import choose, payment_distribution
 
 VERSION='gitcg-visible-v1'
 rollout_pipe = None
@@ -37,7 +37,17 @@ def _load_policy(checkpoint, device, seed):
             from nextgen.ledger_policy import LedgerPolicy
             if 'dynamics.score.weight' in state:
                 from nextgen.v3 import V3Policy
-                policy = V3Policy()
+                if "dynamics.fusion.out.weight" in state:
+                    from nextgen.v33 import V33Policy
+                    policy = V33Policy()
+                elif "dice_projection.weight" in state:
+                    from nextgen.v32 import V32Policy
+                    policy = V32Policy()
+                elif "payment.score.weight" in state:
+                    from nextgen.v31 import V31Policy
+                    policy = V31Policy()
+                else:
+                    policy = V3Policy()
             else:
                 policy = LedgerPolicy()
             policy.load_state_dict(state)
@@ -60,7 +70,25 @@ def _preparation_enabled(key):
     return "deck_token.project.weight" in state
 
 
+@lru_cache(maxsize=8)
+def _payment_version(key):
+    state = torch.load(key[0],map_location="meta",weights_only=True,mmap=True)
+    return 32 if "dice_projection.weight" in state else 31 if "payment.score.weight" in state else 0
+
+
 class Inference:
+    @property
+    def payment_version(self):
+        if hasattr(self, "remote"):
+            return _payment_version(self.remote[0])
+        if hasattr(self.policy, "dice_projection"):
+            return 32
+        return 31 if hasattr(self.policy, "payment") else 0
+
+    @property
+    def payments_enabled(self):
+        return bool(self.payment_version)
+
     @property
     def preparation_enabled(self):
         if hasattr(self, "remote"):
@@ -112,7 +140,12 @@ class Inference:
         encode = getattr(self.policy, "batch_inputs", batch)
         x={key: value.to(self.device) for key, value in encode([row],self.catalog).items()}
         logits=self.policy(**x)[0]
-        idx,probs=choose(logits,x['act_keep'],top_p=self.top_p,generator=self.rng)
+        if "pay_data" in x and self.payment_version == 32:
+            probs = payment_distribution(logits,x["pay_keep"],x["pay_data"][...,0].long(),
+                                         x["act_keep"],self.top_p)
+            idx = torch.multinomial(probs,1,generator=self.rng)
+        else:
+            idx,probs=choose(logits,x.get("pay_keep",x['act_keep']),top_p=self.top_p,generator=self.rng)
         self.last_logp=probs[0,idx.item()].log().item()
         return dict(schema=VERSION,request_id=request['request_id'],action=idx.item(),trained=self.trained)
 
