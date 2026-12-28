@@ -7,7 +7,9 @@ from threading import Thread
 import unittest
 from pathlib import Path
 
-from .assemble import ffconcat_path, timestamp, validate
+import numpy as np
+
+from .assemble import ffconcat_path, mix_music, seamless_loop, timestamp, validate
 from .duel import deck_prompt, parser as duel_parser, run_duel
 from .narration import clip_name
 
@@ -20,6 +22,54 @@ class FilmTest(unittest.TestCase):
     def test_timestamp_and_concat_quote(self):
         self.assertEqual(timestamp(3_723_004), "01:02:03,004")
         self.assertIn("'\\''", ffconcat_path(Path("a'b.jpg")))
+
+    def test_music_is_leveled_and_ducks_under_narration(self):
+        rate = 48000
+        length = rate * 6
+        quiet = np.sin(np.arange(length) * 2 * np.pi * 220 / rate) * 0.08
+        loud = np.sin(np.arange(length) * 2 * np.pi * 440 / rate) * 0.32
+        bed = np.column_stack([quiet, quiet])
+        bed[length // 2:] = np.column_stack([loud, loud])[length // 2:]
+        voice = np.zeros((length, 2), dtype=np.float32)
+        voice[rate * 3:rate * 4] = 0.3
+
+        mixed = mix_music(voice, bed, rate)
+        bed_only = mix_music(np.zeros_like(voice), bed, rate)
+        rms = lambda values: np.sqrt(np.mean(values ** 2))
+        # Measure two source passages whose original levels differ by 12 dB.
+        self.assertAlmostEqual(
+            20 * np.log10(rms(bed_only[rate:rate * 2])),
+            20 * np.log10(rms(bed_only[rate * 4:rate * 5])),
+            delta=1.0,
+        )
+        # Narration itself is untouched.
+        voice_only = mix_music(voice, np.zeros_like(bed), rate)
+        np.testing.assert_allclose(voice_only, voice)
+        # Away from the fade-in/fade-out, the music is lowered while speaking.
+        with_voice = mixed[rate * 3 + rate // 2:rate * 4] - voice[rate * 3 + rate // 2:rate * 4]
+        without_voice = bed_only[rate * 3 + rate // 2:rate * 4]
+        attenuation_db = 20 * np.log10(rms(with_voice) / rms(without_voice))
+        self.assertLess(attenuation_db, -4.5)
+        self.assertGreater(attenuation_db, -7.5)
+
+    def test_looping_trims_silence_and_has_no_dropout_at_the_seam(self):
+        rate = 48000
+        t = np.arange(rate * 5) / rate
+        envelope = np.ones_like(t)
+        envelope[:rate // 2] = 0.0
+        envelope[-rate // 2:] = 0.0
+        # Smooth the transitions so the synthetic track resembles a fade.
+        envelope = np.convolve(envelope, np.ones(rate // 20) / (rate // 20), mode="same")
+        track = (np.sin(2 * np.pi * 330 * t) * 0.25 * envelope).astype(np.float32)
+        loop = seamless_loop(np.column_stack([track, track]), rate)
+        self.assertLess(len(loop), len(track) - rate)
+        rms = lambda values: np.sqrt(np.mean(values ** 2))
+        # The start of the loop is now the seam, not silence or a fading tail.
+        self.assertGreater(20 * np.log10(rms(loop[:rate // 2])), -27.0)
+        seam = np.concatenate([loop[-rate // 50:], loop[:rate // 50]])
+        self.assertGreater(20 * np.log10(rms(seam)), -27.0)
+        # Two cycles join without a sudden jump.
+        self.assertLess(abs(float(loop[-1, 0] - loop[0, 0])), 0.02)
 
     def test_excluded_deck_is_absent_from_prompt(self):
         pool = {"a": {"characters": [], "cards": []}, "b": {"characters": [], "cards": []}}
