@@ -142,7 +142,10 @@ class Board:
             seq = _uint(row['server_seq'])
             if seq <= self.seq:
                 return None
-            self.skipped += sequence_evidence(row, self.seq)['unresolved']
+            missing = sequence_evidence(row, self.seq)['unresolved']
+            self.skipped += missing
+            if missing:
+                self.cost_revision = None
             self.seq = seq
             d = self.raw['duel']
             d['server_seq'] = seq
@@ -172,6 +175,10 @@ class Board:
                      card_ledger=self.card_ledger_snapshot(), decision_ready=False)
         state['defeated_this_round'] = self.defeats.observe(d, self.cards)
         state['cost_revision'] = deepcopy(self.cost_revision)
+        # Retain the original quote sequence for audits. Only neutral events
+        # can carry it forward to the current board without a new quote.
+        if self.cost_revision is not None:
+            state['cost_verified_seq'] = self.seq
         state['payments'] = [dict(selected=list(m['selected']))
             for pack in row.get('msg_pack_list', []) for m in pack['messages']
             if m.get('type') == 'cost_dice' and m.get('controller_id') == view['viewer']
@@ -316,7 +323,7 @@ class Board:
                         'can_use_hand_card_id_list') if key in costs})
                     if isinstance(costs, dict) else None)
             return
-        if t in ('game_over', 'dice_roll', 'dice_reroll', 'phase_change', 'cost_dice'):
+        if t not in ('op_timer', 'phase_continue', 'client_perform'):
             self.cost_revision = None
         if t == 'new_card':
             c = m.get('card')

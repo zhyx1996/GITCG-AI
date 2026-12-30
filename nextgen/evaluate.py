@@ -7,7 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import json
 
-from agents.adapters import DECKS
+from agents.adapters import DECKS, EXPERT_DECKS
 from arena.match import match
 
 
@@ -63,7 +63,7 @@ def main():
         parser.error("use distinct model directories and positive repeats")
     jobs = []
     for opponent in ("rule", "dstcg", "expert"):
-        allowed = sorted(set(DECKS) - {"bench"} if opponent == "expert" else DECKS)
+        allowed = sorted(EXPERT_DECKS if opponent == "expert" else DECKS)
         for repeat in range(args.repeats):
             for number, deck in enumerate(allowed):
                 seed = args.seed + number + repeat * len(DECKS)

@@ -8,6 +8,7 @@ import time
 import webbrowser
 from datetime import datetime
 from . import recording
+from nextgen.opponent import completed
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib.request import build_opener, ProxyHandler
@@ -22,6 +23,11 @@ weights = [RUN/"v2-multi-01-last/last.pt", RUN/"v2-multi-01/best.pt", RUN/"v2-mu
 cards = json.loads((ROOT/"teacher/cards.json").read_bytes())
 
 
+def current_weights():
+    latest = completed(RUN)
+    return [latest, *weights[1:]] if latest and len(weights) == 3 else weights
+
+
 def review(game):
     from .bgi_advisor import describe
     if len(game)!=32 or any(c not in "0123456789abcdef" for c in game):
@@ -31,7 +37,7 @@ def review(game):
         meta = row["provenance"]
         action = row["legal_actions"][row["chosen"]]
         moves.append([meta["round"],"我方" if meta["seat"]==0 else "AI",
-                      describe(action,row,cards),len(meta.get("used_dice",[]))])
+                      describe(action,row,cards,used_dice=meta.get("used_dice",[])),len(meta.get("used_dice",[]))])
     return moves
 
 
@@ -70,6 +76,23 @@ def rows(path):
                 continue
 
 
+def training_progress(root):
+    cycles = sorted(root.glob("v33-ppo-[0-9][0-9]"), reverse=True)
+    for name in [*(p.name for p in cycles), "v33-hand-01", "v32-c2-01", "v3-online-full01"]:
+        folder = root / name
+        if not (folder / "environment.json").is_file():
+            continue
+        try:
+            total = int(json.loads((folder / "environment.json").read_bytes())["rounds"]) * 256
+            path = folder / "metrics.json"
+            metrics = json.loads(path.read_bytes()) if path.is_file() else []
+            done = int(metrics[-1]["games"]) if metrics else 0
+            return name, done, total
+        except (OSError, KeyError, ValueError, TypeError, IndexError):
+            return name, None, None
+    return "PPO", None, None
+
+
 def state():
     arena = fetch("8799/decks")
     names = {"moonbloom":"月绽放","kaveh":"五秘传卡维","bench":"班尼特 / 刻晴 / 可莉"}
@@ -99,7 +122,7 @@ def state():
         arms.append([label,m[-1]["epoch"] if m else None,next((x["preview_loss"] for x in m if x["part"]=="test"),None),len(matches),wins])
     advice = fetch("18763/advice")
     warm = list(rows(RUN/"v3-warm-full01/metrics.jsonl"))
-    online = RUN/"v3-online-full01"
+    stage, done, total = training_progress(RUN)
     detail = advice.get("detail") or {}
     format_board(detail.get("board",{}))
     archives = []
@@ -114,11 +137,11 @@ def state():
             continue
     return dict(oldArena=bool(arena and not arena.get("recordingControl")),recording=recording.enabled(),archives=archives,recordError=advice.get("record_error"),execution=bool(advice.get("execution")),stopped=bool(advice.get("stopped")),
                 pending=bool(advice.get("pending")),detail=detail,ids=ids,advisorModel=advice.get("model"),
-                weights={str(i):p.parent.name+"/"+p.name for i,p in enumerate(weights) if p.is_file()},games=games,arms=arms,model=arena.get("model"),decks=len(arena.get("decks",{})),
+                weights={str(i):p.parent.name+"/"+p.name for i,p in enumerate(current_weights()) if p.is_file()},games=games,arms=arms,model=arena.get("model"),decks=len(arena.get("decks",{})),
                 advice=advice.get("message"),source=(RUN/"gcg-service/player-snapshots.jsonl").is_file(),
                 owned=[k for k,p in children.items() if p.poll() is None],
                 warm=[x["valid"]["cosine_error"] for x in warm],
-                batches=len(list(online.glob("batch-*/*.json.z"))),
+                stage=stage,batches=done,total=total,
                 errors=[k for k,p in children.items() if p.poll() not in (None,0)])
 
 
@@ -186,9 +209,9 @@ def action(name, dashboard=None):
         name = "advisor-"+name[4:]
     if name.startswith("advisor-"):
         index = name[8:]
-        if index not in {str(i) for i,p in enumerate(weights) if p.is_file()}:
+        if index not in {str(i) for i,p in enumerate(current_weights()) if p.is_file()}:
             raise ValueError("模型不可用")
-        checkpoint = weights[int(index)]
+        checkpoint = current_weights()[int(index)]
         name = "advisor"
     cmd,url = {"arena":(["arena.play","--port","8799"],"8799/decks"),
                "advisor":(["arena.bgi_advisor"],"18763/advice")}[name]

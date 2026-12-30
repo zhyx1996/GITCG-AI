@@ -13,7 +13,7 @@ from tempfile import TemporaryDirectory
 import torch
 from torch.nn import functional as F
 
-from agents.adapters import DECKS
+from agents.adapters import DECKS, EXPERT_DECKS as EXPERTS
 from arena.match import match
 from arena.pool import DeckPool
 from bridge import require
@@ -22,7 +22,6 @@ from .features import batch
 from .policy import Policy
 
 
-EXPERTS = ("raiden", "iansan", "moonbloom", "mozailu", "ailin", "consecrated")
 OPPONENTS = ["expert"] * 154 + ["dstcg"] * 38 + ["rule"] * 26 + ["transformer"] * 38
 
 

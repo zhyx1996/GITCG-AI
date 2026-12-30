@@ -134,7 +134,7 @@ def resolve(row, state, side, projected):
                 for face in sorted(allowed):
                     cost, _ = payment([dict(key=10,value=1)], [face], 0)
                     actions.append(dict(verb='tune',source=card['ref'],element=element,
-                                        features=dict(cost, fast=1)))
+                                        features=dict(cost, fast=1),allow_tuning_any_dice=bool(a['any'])))
                 continue
             if 'can_use_hand_card_id_list' in q and cid not in q['can_use_hand_card_id_list']:
                 continue
@@ -148,6 +148,10 @@ def resolve(row, state, side, projected):
         if len(quotes)!=1 or 'cost_list' not in quotes[0]:
             continue
         costs = quotes[0]['cost_list']
+        # The simulator encodes only one fixed element per base action. Never
+        # collapse a mixed requirement into a larger single-element payment.
+        if len({c["key"] for c in costs if 11 <= c["key"] <= 17 and c["value"]}) > 1:
+            continue
         pay = payment(costs, dice, active['features'].get('energy',0), special)
         if not pay:
             continue
@@ -166,6 +170,44 @@ def resolve(row, state, side, projected):
     return actions
 
 
+def visible_quotes(row, field, revision):
+    """Unambiguous viewer prices, before affordability and legality filters."""
+    from bridge import ELEMENTS
+    mapping = {1: 9, 3: 8, 10: 0, 19: 11, 20: 11}
+    mapping.update({11+i: ELEMENTS.index(face)+1 for i, face in enumerate(FACES[:7])})
+    result = []
+    def add(owner, variants):
+        costs = set()
+        for v in variants:
+            if not isinstance(v.get("cost_list"), list):
+                return
+            cost = [0]*12
+            for part in v["cost_list"]:
+                k, n = part.get("key"), part.get("value")
+                if type(k) is not int or k not in mapping or type(n) is not int or not 0 <= n < 2**31:
+                    return
+                cost[mapping[k]] += n
+            costs.add(tuple(cost))
+        if len(costs) == 1:
+            result.append([owner, list(costs.pop())])
+    for obj in row["entities"]:
+        if obj["side"] != "self" or obj["kind"] not in ("hand_card","character"):
+            continue
+        hand = obj["kind"] == "hand_card"
+        zone = "hand_zone" if hand else "character_zone"
+        ids = field.get(zone, {}).get("card_list", [])
+        slot = obj["features"]["slot"]
+        if not 0 <= slot < len(ids) or not ids[slot] or not obj.get("card_id"):
+            continue
+        group = "play_card_cost_list" if hand else "select_on_stage_cost_list"
+        add(obj["ref"], (v for v in revision.get(group, []) if v.get("card_guid") == ids[slot]
+                         and (not hand or v.get("card_id") == obj["card_id"])))
+    skills = revision.get("skill_costs", [])
+    for key in sorted({v["skill_id"] for v in skills if type(v.get("skill_id")) is int and v["skill_id"] > 0}):
+        add(key, (v for v in skills if v.get("skill_id") == key))
+    return result
+
+
 def model_row(board, state, rules):
     if not state or state['seq'] != board.seq:
         raise ValueError('board/state mismatch')
@@ -174,6 +216,18 @@ def model_row(board, state, rules):
     meta = row['_capture_meta']
     meta.update(defeated_this_round=state.get('defeated_this_round'), rules='v7.3.0', seq=state['seq'], quote=q and q['seq'], partial=True, decision_ready=False,
                 warnings=list(state['warnings']), skipped_numbers=state['skipped_numbers'])
+    # Preserve the original slot even if two cards have the same definition.
+    # Missing attachment instances mean unknown, not a confirmed clean card.
+    viewer = board.raw['viewer']
+    field = board.fields.get(viewer, {})
+    meta['hand_mods'] = {}
+    for slot, guid in enumerate(field.get('hand_zone', {}).get('card_list', [])):
+        ids = [board.cards.get(g, {}).get('id')
+               for g in board.attachments.get((viewer, str(guid)), [])]
+        if all(ids):
+            meta['hand_mods'][slot] = ids
+        else:
+            meta['warnings'].append('missing_hand_attachment')
     if row['phase'] in ('forced_switch', 'choose_active'):
         # V2 only learned ordinary actions. Keep free selections out of the paid switch mask.
         own = [e for e in row['entities'] if e['kind']=='character' and e['side']=='self']
@@ -183,18 +237,16 @@ def model_row(board, state, rules):
     if (not q or state['visible']['phase']!='action' or not row['global'].get('own_turn')
             or state['winner'] is not None):
         return row
+    if q["seq"] != state["seq"] and state.get("cost_verified_seq") != state["seq"]:
+        return row
+    meta["visible_quotes"] = visible_quotes(row, field, q)
     for side in ('self','opponent'):
         active = [e for e in row['entities'] if e['kind']=='character' and e['side']==side
                   and e['features']['active'] and e['features'].get('alive')]
         if len(active)!=1:
             meta['warnings'].append('missing_live_active')
             return row
-    viewer = board.raw['viewer']
-    field = board.fields[viewer]
     meta['spent_switch'] = [ref for g,ref in board.switch_sources() if g in board.spent_switch]
-    meta['hand_mods'] = {slot: [board.cards[g]['id'] for g in board.attachments.get((viewer,str(guid)), [])
-                                if g in board.cards and board.cards[g].get('id')]
-                         for slot,guid in enumerate(field.get('hand_zone',{}).get('card_list',[]))}
     result = rules.project(row)
     if 'error' in result:
         meta['warnings'].append('rules_error:'+result['error'])
@@ -223,19 +275,33 @@ def rows(lines):
                 yield model_row(b,s,rules)
 
 
+def capture_engine(checkpoint):
+    """Keep the checkpoint's own BGE and supplemental definitions."""
+    from agents.inference import Inference
+    engine = Inference(checkpoint=checkpoint)
+    if engine.catalog.rules != "v7.3.0":
+        # Legacy standalone checkpoints use the process-wide default catalog.
+        # Only these need the stock 7.3 definitions on this capture path.
+        if hasattr(engine.catalog, "tuned_encoder"):
+            raise ValueError("capture and tuned catalog versions differ")
+        from nextgen.catalog import Catalog
+        engine.catalog = Catalog(rules="v7.3.0")
+        if hasattr(engine.policy, "hand_projection"):
+            from nextgen.v33_catalog import extend
+            extend(engine.catalog)
+    return engine
+
+
 def review(lines, checkpoint):
     import torch
-    from agents.inference import Inference
-    from nextgen.catalog import Catalog
-    engine = Inference(checkpoint=checkpoint)
-    engine.catalog = Catalog(rules="v7.3.0")
+    from .advice_policy import score_actions
+    engine = capture_engine(checkpoint)
     for row in rows(lines):
         actions = row['legal_actions']
         if not actions:
             continue
         with torch.inference_mode():
-            x = engine.policy.batch_inputs([row],engine.catalog)
-            scores = engine.policy(**{k:t.to(engine.device) for k,t in x.items()})[0][0][:len(actions)]
+            actions, scores, _ = score_actions(row, engine)
             if not torch.isfinite(scores).all():
                 raise ValueError('non-finite action scores')
             missing = sorted({e['card_id'] for e in row['entities']

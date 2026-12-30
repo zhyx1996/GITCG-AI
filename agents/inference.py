@@ -20,12 +20,19 @@ rollout_pipe = None
 def _encoder(key):
     from nextgen.ledger import ledger_batch
     state = torch.load(key[0], map_location='meta', weights_only=True, mmap=True)
+    if "hand_projection.weight" in state:
+        from nextgen.v33 import hand_batch
+        return hand_batch
     return ledger_batch if 'ledger_flags.weight' in state else batch
 
 
-@lru_cache(maxsize=1)
-def _worker_catalog():
-    return Catalog()
+@lru_cache(maxsize=2)
+def _worker_catalog(v33=False):
+    cat = Catalog()
+    if v33:
+        from nextgen.v33_catalog import extend
+        extend(cat)
+    return cat
 
 
 def _load_policy(checkpoint, device, seed):
@@ -38,6 +45,9 @@ def _load_policy(checkpoint, device, seed):
             if 'dynamics.score.weight' in state:
                 from nextgen.v3 import V3Policy
                 if "dynamics.fusion.out.weight" in state:
+                    from nextgen.v33_fusion import LegacyFusionPolicy
+                    policy = LegacyFusionPolicy()
+                elif "hand_projection.weight" in state:
                     from nextgen.v33 import V33Policy
                     policy = V33Policy()
                 elif "dice_projection.weight" in state:
@@ -55,7 +65,28 @@ def _load_policy(checkpoint, device, seed):
             policy = Policy()
             if state is not None:
                 policy.restore_state(state)
-    return policy.eval().requires_grad_(False).to(device), Catalog()
+    if checkpoint and (Path(checkpoint).parent.name in ("v32-adapt-01-last2", "v32-b-01", "v32-c1-01", "v32-c2-01", "v33-hand-01")
+                       or ((Path(checkpoint).parent/"environment.json").is_file() and
+                           json.loads((Path(checkpoint).parent/"environment.json").read_bytes()).get("arm") in ("full","last2"))):
+        from nextgen.adapt_cache import AdaptCache
+        from nextgen.opponent import vectors, read
+        root = Path(checkpoint).parent
+        cache = AdaptCache(vectors(root), root, checkpoint)
+        if cache.sha != read(root/"environment.json")["cards"]:
+            raise ValueError("Opponent BGE mismatch")
+        catalog = cache.catalog
+    else:
+        catalog = Catalog()
+    if hasattr(policy, "hand_projection"):
+        if not hasattr(catalog, "patch_sha"):
+            from nextgen.v33_catalog import extend
+            extend(catalog, getattr(catalog, "tuned_encoder", None))
+        stamp = Path(checkpoint).parent/"environment.json"
+        if stamp.is_file():
+            expected = json.loads(stamp.read_bytes()).get("v33_patch")
+            if expected and expected != catalog.patch_sha:
+                raise ValueError("V3.3 supplemental vectors changed")
+    return policy.eval().requires_grad_(False).to(device), catalog
 
 
 @lru_cache(maxsize=3)
@@ -128,7 +159,8 @@ class Inference:
                 raise ValueError('opponent private information')
         if hasattr(self, 'remote'):
             # Keep CPU collation parallel. Only compact indices cross the pipe.
-            features = _encoder(self.remote[0])([row], _worker_catalog(), indexed=True)
+            encode = _encoder(self.remote[0])
+            features = encode([row], _worker_catalog(encode.__name__ == "hand_batch"), indexed=True)
             rollout_pipe.send((*self.remote, {k: v[0].numpy() for k,v in features.items()}))
             if not rollout_pipe.poll(120):
                 raise TimeoutError('rollout inference timed out')

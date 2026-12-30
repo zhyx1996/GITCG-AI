@@ -4,7 +4,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from .mcp_archive import build, compact
+from .mcp_archive import build, compact, visible_observation
+from .catalog import RULES
 from .offline import mcp_examples
 
 
@@ -22,14 +23,82 @@ def mcp_fixture():
                strategy="整局计划", round_plan="回合计划",
                action_sequence_plan="本次行动计划")
     report = dict(agents=["expert", "agent"], decks=["raiden", "raiden"], seed=1,
-                  rules="v7.2.0", winner=1, rounds=1, steps=3,
+                  rules=RULES, winner=1, rounds=1, steps=3,
                   methods=[{"deck/skill": 1}, {"agent": 1}])
     return report, [row]
 
 
 class McpArchiveTest(unittest.TestCase):
+    def test_visible_details_and_privacy(self):
+        obs = mcp_fixture()[1][0]["observation"]
+        obs["entities"].append(dict(ref="self/hand_card/0", side="self", kind="hand_card",
+                                    features=dict(slot=0)))
+        obs["own_modifiers"] = [[dict(id=208, count=1)]]
+        obs["card_details"] = {"self/hand_card/0": dict(mods=obs["own_modifiers"][0])}
+        visible_observation(obs)
+        for bad in (dict(card_details={"opponent/hand_card/0": dict(mods=[])}),
+                    dict(own_modifiers=[[]]), dict(own_modifiers=[[dict(id=208, count=float("nan"))]]),
+                    dict(card_ledger=dict(cards=[[1, 321001, 2, 0, 0, 0]]))):
+            with self.assertRaises(ValueError):
+                visible_observation(dict(obs, **bad))
+
+    def test_resume_uses_frozen_bc(self):
+        from .local_bc import select_snapshot
+        from hashlib import sha256
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root/"local"
+            source.mkdir()
+            with self.assertRaises(ValueError):
+                select_snapshot(root, root/"parent", source)
+            snapshot = root/"mcp-bc.json.z"
+            snapshot.write_bytes(b"old")
+            (root/"environment.json").write_text(json.dumps(dict(mcp_source=sha256(b"old").hexdigest())))
+            (source/snapshot.name).write_bytes(b"new")
+            self.assertEqual(select_snapshot(root, root/"parent", source), snapshot)
+            snapshot.write_bytes(b"corrupt")
+            with self.assertRaises(ValueError):
+                select_snapshot(root, root/"parent", source)
+
+    def test_short_expert_tail(self):
+        import zlib
+        from unittest.mock import patch
+        from .ppo_bc import ExpertBatches
+        sampler = ExpertBatches.__new__(ExpertBatches)
+        sampler.reset(5)
+        sampler.queue = [dict(teacher_agent="expert")]
+        sampler.mcp_rows, sampler.mcp_count = ["mcp"], 0
+        raw = zlib.compress(json.dumps(sampler.queue*9).encode())
+        with patch.object(Path, "read_bytes", return_value=raw):
+            for _ in range(4):
+                group = sampler.sample_rows()
+                self.assertEqual((len(group), group.count("mcp")), (32, 4))
+        self.assertEqual(sampler.mcp_count, 16)
+        sampler.human_count = 0
+        sampler.human_rows = ["human"]
+        sampler.queue = [dict(teacher_agent="expert")]*28
+        group = sampler.sample_rows()
+        self.assertEqual((len(group), group.count("human"), group.count("mcp")), (32,1,3))
+        self.assertEqual((sampler.human_count, sampler.mcp_count), (1,19))
+
+    def test_rejects_other_rules(self):
+        report, rows = mcp_fixture()
+        report["rules"] = "v7.2.0" if RULES == "v7.3.0" else "v7.3.0"
+        with TemporaryDirectory() as tmp:
+            game = Path(tmp)/"test-game"
+            game.mkdir()
+            (game/"report.json").write_text(compact(report), "utf8")
+            (game/"training.jsonl").write_text(compact(rows[0])+"\n", "utf8")
+            (game/"agent.jsonl").write_text("", "utf8")
+            with self.assertRaisesRegex(ValueError, "wrong rules"):
+                build([game], Path(tmp)/"archive")
+
     def test_build_and_read(self):
         report, rows = mcp_fixture()
+        obs = rows[0]["observation"]
+        obs["entities"].append(dict(kind="support", ref="self/support/0", side="self",
+                                    card_id=322002, features=dict(slot=0)))
+        obs.update(card_details={"self/support/0": dict(mods=[], per_round=True)}, own_modifiers=[])
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
             game = root/"test-game"
@@ -40,6 +109,9 @@ class McpArchiveTest(unittest.TestCase):
             (game/"agent.jsonl").write_text("", "utf8")
             output = root/"archive"
             build([game], output)
+            saved = json.loads((output/"candidates.jsonl").read_bytes())
+            self.assertEqual(saved["card_details"], obs["card_details"])
+            self.assertEqual(saved["own_modifiers"], [])
             manifest = json.loads((output/"manifest.json").read_bytes())
             self.assertEqual(manifest["counts"]["states"], 1)
             self.assertEqual(manifest["counts"]["forced"], 1)

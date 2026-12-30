@@ -15,6 +15,21 @@ from .narration import clip_name
 
 
 class FilmTest(unittest.TestCase):
+    def test_plan_is_a_snapshot_for_each_action(self):
+        from unittest.mock import patch
+        from .prepare import build
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            chapters = [dict(end=i, seat=0, round=i) for i in (1, 2)]
+            (folder / "spectator-private.json").write_text(json.dumps(dict(chapters=chapters)))
+            (folder / "actions.jsonl").write_text("\n".join(
+                json.dumps(dict(seat=0, round=i, round_plan=f"plan {i}")) for i in (1, 2)))
+            with patch("film.prepare.spectator_timeline", return_value=dict(chapters=chapters)):
+                result = build(folder, folder, names=["A", "B"], models=["a", "b"],
+                               exclude_last_chapter=False)
+            self.assertEqual([c["plans"]["round_plan"] for c in result["chapters"]],
+                             ["plan 1", "plan 2"])
+
     def test_clip_names_are_stable_and_distinguish_seats(self):
         self.assertEqual(clip_name(0, "测试"), clip_name(0, "测试"))
         self.assertNotEqual(clip_name(0, "测试"), clip_name(1, "测试"))

@@ -6,16 +6,132 @@ from pathlib import Path
 
 import torch
 
-from bridge import convert, encode_view, require
+from bridge import costs, convert, encode_view, require
 from legacy.model import AF, VERBS, collate as base_collate, numeric
 from .history import KINDS as EVENT_TYPES, opponent_tokens
 from .catalog import TEXT, STRUCT, RULES
 
 WINDOW = 32
+DESCRIPTION_KEYS = {"[GCG_TOKEN_COUNTER]", "[GCG_TOKEN_COUNTER_2]", "[GCG_TOKEN_SHIELD]", "[T]"}
 RESOURCE_DIM = 32
 SPECIAL = {"fightingSpirit": (6, 3, "skill/13153"),
            "serpentsSubtlety": (7, 2, "skill/11163")}
 SEED_DIR = Path(__file__).resolve().parents[1] / "baseline" / "generated"
+
+
+def card_details(obs, seat):
+    """Only inspect cards in visible zones. Never traverse deck or enemy hand."""
+    out = {}
+    def counters_for(item):
+        result = {}
+        for key, value in item.get("description_dictionary", {}).items():
+            text = str(value)
+            if key in DESCRIPTION_KEYS and text.isascii() and text.isdecimal() and len(text) <= 9:
+                result[key] = int(text)
+        return result
+
+    def add(ref, card):
+        mods = [dict(id=m["definition_id"], count=m.get("variable_value", 1))
+                for m in card.get("attachment", []) if m.get("definition_id")]
+        counters = counters_for(card)
+        nested = [counters_for(m) for m in card.get("attachment", []) if m.get("definition_id")]
+        flags = {k: card[k] for k in ("tags", "equipment") if k in card}
+        if mods or counters or flags or card.get("has_usage_per_round"):
+            out[ref] = dict(**flags, mods=mods, per_round=bool(card.get("has_usage_per_round")))
+            if any(nested):
+                out[ref]["attachment_counters"] = nested
+            if counters:
+                out[ref]["counters"] = counters
+    for side, player in (("self", obs["player"][seat]), ("opponent", obs["player"][1-seat])):
+        for i, char in enumerate(player.get("character", [])):
+            if char.get("tags"):
+                out[f"{side}/character/{i}"] = dict(tags=char["tags"])
+            for j, card in enumerate(char.get("entity", [])):
+                kind = "equipment" if card["type"] == 6 else "status"
+                add(f"{side}/character/{i}/{kind}/{j}", card)
+        for zone in ("support", "summon", "combat_status", "hand_card"):
+            if side == "opponent" and zone == "hand_card":
+                continue
+            for i, card in enumerate(player.get(zone, [])):
+                add(f"{side}/{zone}/{i}", card)
+    return out
+
+
+def state_costs(own):
+    """Definition costs from the seat snapshot alone. Never infer a payable price."""
+    result = []
+    for zone in ("hand_card", "initiative_skill"):
+        for i, item in enumerate(own.get(zone, ())):
+            key = f"self/hand_card/{i}" if zone == "hand_card" else item["definition_id"]
+            # Missing repeated fields can mean either empty or unreported.
+            parts = item.get("definition_cost")
+            counts = costs(parts or ())
+            result.append([key, [counts[k] for k in range(12)] if parts is not None else None])
+    return result
+
+
+def request_cost(action):
+    cost = [0] * 12
+    for part in action.required_cost:
+        require(0 <= part.type < len(cost) and part.count >= 0, "invalid quoted cost")
+        cost[part.type] += part.count
+    return tuple(cost)
+
+
+def planning_info(request, own, *, visible=None, targets=None):
+    """Seat-visible availability only. Bind public targets by slot. Never retain raw IDs or previews."""
+    hands = {c["id"]: f"self/hand_card/{i}" for i,c in enumerate(own.get("hand_card", []))}
+    chars = {c["id"]: f"self/character/{i}" for i,c in enumerate(own["character"])}
+    records = set()
+    links = set()
+    for a in request.action:
+        kind = a.WhichOneof("action")
+        if kind == "play_card":
+            key = hands.get(a.play_card.card_id)
+            flag = a.play_card.will_be_effectless
+        elif kind == "elemental_tuning":
+            key = hands.get(a.elemental_tuning.removed_card_id)
+            flag = a.elemental_tuning.allow_tuning_any_dice
+        elif kind == "switch_active":
+            key = chars.get(a.switch_active.character_id)
+            flag = a.is_fast
+        elif kind == "use_skill":
+            key = a.use_skill.skill_definition_id
+            flag = a.is_fast
+        else:
+            continue
+        if key and 0 <= a.validity <= 6:
+            record = (kind, key, a.validity, flag, request_cost(a))
+            records.add(record)
+            if visible and kind in ("play_card", "use_skill"):
+                ids = getattr(a, kind).target_ids
+                if ids and all(x in visible for x in ids):
+                    links.add((record, tuple(visible[x]["ref"] for x in ids)))
+    ordered = sorted(records)
+    if targets is not None:
+        indices = {r: i for i, r in enumerate(ordered)}
+        targets.extend([indices[r], list(slots)] for r, slots in sorted(links))
+    return [[kind,key,status,flag,list(cost)] for kind,key,status,flag,cost in ordered]
+
+
+def hand_quotes(request, own, details):
+    """Current decision only. No unavailable action, target or preview enters the policy."""
+    from gitcg.proto.rpc_pb2 import ACTION_VALIDITY_VALID, ACTION_VALIDITY_NO_DICE
+    quotes = {}
+    for action in request.action:
+        if not action.HasField("play_card") or action.validity not in (
+                ACTION_VALIDITY_VALID, ACTION_VALIDITY_NO_DICE):
+            continue
+        card = action.play_card
+        key = (card.card_id, card.card_definition_id)
+        quotes.setdefault(key, set()).add((request_cost(action), action.validity == ACTION_VALIDITY_VALID))
+    for slot, card in enumerate(own.get("hand_card", [])):
+        variants = quotes.get((card["id"], card["definition_id"]))
+        # Different target prices cannot be collapsed into a single card price.
+        if variants and len(variants) == 1:
+            cost, playable = next(iter(variants))
+            detail = details.setdefault(f"self/hand_card/{slot}", {})
+            detail["quote"] = dict(cost=list(cost), playable=playable)
 
 
 def visible_resources(obs, seat):
@@ -55,7 +171,10 @@ def memory_event(row, chosen):
 
 def observe(seat, obs, candidates, history):
     row = encode_view(seat, obs, candidates, allow_legend=True)
-    row.update(history=list(history)[-WINDOW:], resources=visible_resources(obs, seat))
+    row["decision_context"] = dict(engine_phase=obs["phase"],
+                                   turn_is_self=obs.get("current_turn", 0) == seat,
+                                   self_ended=bool(obs["player"][seat].get("declared_end")))
+    row.update(state_costs=state_costs(obs["player"][seat]), card_details=card_details(obs, seat), history=list(history)[-WINDOW:], resources=visible_resources(obs, seat))
     return row
 
 
@@ -70,6 +189,8 @@ def from_game(game):
         obs = step["observation"]
         row["history"] = list(past[seat])
         row["resources"] = visible_resources(obs, seat)
+        row["state_costs"] = state_costs(obs["player"][seat])
+        row["card_details"] = card_details(obs, seat)
         past[seat].append(memory_event(row, row["chosen"]))
         # Auxiliary target is the public hand count at this seat's NEXT decision.
         # No private opponent labels. Last decision of each seat has no target.

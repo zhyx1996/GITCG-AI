@@ -17,7 +17,8 @@ class ConfigurationTest(unittest.TestCase):
             latest = Path("runs/v2-online-05/last.pt")
         if Path("runs/v2-multi-01-last/manifest.json").exists():
             latest = Path("runs/v2-multi-01-last/last.pt")
-        self.assertEqual(DEFAULT_CHECKPOINT, latest if latest.exists() else Path("runs/v2-online-04/last.pt"))
+        from nextgen.opponent import completed
+        self.assertEqual(DEFAULT_CHECKPOINT, completed() or (latest if latest.exists() else Path("runs/v2-online-04/last.pt")))
 
 
 @unittest.skipUnless(find_spec("mcp"), "optional MCP SDK")
@@ -64,6 +65,11 @@ class StdioTest(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(names[key], deck["names"])
                         self.assertEqual(len((await call("decks", name=key))["cards"]), 30)
                 self.assertEqual(len((await call("decks", name="raiden"))["cards"]), 30)
+                self.assertTrue((await call("decks", name="raiden"))["expert"])
+                self.assertFalse((await call("decks", name="lib15"))["expert"])
+                unsupported = await session.call_tool("start_game", dict(deck="lib15", opponent="expert"))
+                self.assertTrue(unsupported.isError)
+                self.assertEqual((await call("state"))["status"], "idle")
                 self.assertIn("1407", await call("definitions", ids=[1407]))
                 first = await call("start_game", deck="raiden", opponent="expert", concise=True)
                 self.assertEqual(first["status"], "choose")
@@ -93,6 +99,7 @@ class StdioTest(unittest.IsolatedAsyncioTestCase):
                                          action_sequence_plan="测试连续行动" if turn == 0 else "")
                 self.assertEqual(current["status"], "finished")
                 recording = await call("recording", game_id=current["game_id"])
+                self.assertIn("初始牌序", recording["privacy"])
                 self.assertTrue(Path(tmp, current["game_id"], "training.jsonl").is_file())
                 rows = [json.loads(line)["observation"] for line in
                         Path(tmp, current["game_id"], "training.jsonl").read_bytes().splitlines()]

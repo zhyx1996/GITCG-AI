@@ -24,6 +24,31 @@ def reply(text, usage=151):
 
 
 class TeacherTests(unittest.TestCase):
+    def test_visible_modifiers_follow_hand_slot(self):
+        row = dict(entities=[dict(side="self", kind="hand_card", ref=f"self/hand_card/{i}",
+                                  card_id=332001, features=dict(slot=i, cost=2)) for i in (1, 0)],
+                   resources=[], legal_actions=[], own_modifiers=[[dict(id=208)], [dict(id=202, count=1)]])
+        row["global"] = dict(round=3, opp_ended_round=False)
+        prompt = messages(row, [], {}, {}, version="teacher-7.2-r1")
+        cards = json.loads(prompt[-1]["content"])["实体[编号,方,类型,定义,属性]"]
+        self.assertEqual(cards[0][-1], {"slot": 1, "cost": 2, "减费": 1})
+        self.assertEqual(cards[1][-1], {"slot": 0, "cost": 2, "效果无效": True})
+
+    def test_remaining_trigger_and_hand_detail_without_legacy_copy(self):
+        row = dict(entities=[dict(side="self", kind="support", ref="self/support/0",
+                                  card_id=322002, features=dict(slot=0)),
+                             dict(side="self", kind="hand_card", ref="self/hand_card/0",
+                                  card_id=332001, features=dict(slot=0))],
+                   resources=[], legal_actions=[], card_details={
+                       "self/support/0": dict(per_round=True, mods=[]),
+                       "self/hand_card/0": dict(mods=[dict(id=204, count=2), dict(id=206)])})
+        row["global"] = dict(round=3, opp_ended_round=False)
+        prompt = messages(row, [], {}, {}, version="teacher-7.2-r1")
+        cards = json.loads(prompt[-1]["content"])["实体[编号,方,类型,定义,属性]"]
+        self.assertTrue(cards[0][-1]["本回合尚有触发次数"])
+        self.assertEqual(cards[1][-1]["电击层数"], 2)
+        self.assertTrue(cards[1][-1]["赋能"])
+
     def test_effort(self):
         from .client import request_body
         self.assertEqual(arguments(["--prompt-version","teacher-7.2-r6"]).reasoning_effort, "adaptive")

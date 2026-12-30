@@ -53,6 +53,9 @@ class V32PoolTest(TestCase):
         self.assertGreaterEqual(summary["d10"]["pairs"],24)
         self.assertEqual(review(summary,summary,[])["removed"],[])
         self.assertEqual(review(summary,summary,[],{"d10"})["removed"],["d10"])
+        weak = {key: summary["d10"] for key in ("a", "b", "c", "protected")}
+        self.assertEqual(review(weak,weak,{"old"},{"old","a","b","c"})["retired"],
+                         ["a","b","c","old"])
         self.assertFalse(review(summary,{},[])["removed"])
         for n in range(32,64):
             jobs = list(schedule(n,pool,str,100,decks,{"d10","d3"}))

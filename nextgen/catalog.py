@@ -25,7 +25,7 @@ STRUCT = 1 + len(KINDS) + len(ELEMENTS) + len(TAGS) + len(COSTS) + 1
 TEXT = 512
 
 
-def definitions(archive):
+def definitions(archive, *, extended=False):
     # Parse documentation and explicit metadata only. No execution of downloaded code.
     entries = {}
     with tarfile.open(archive) as stream:
@@ -35,7 +35,8 @@ def definitions(archive):
                 continue
             src = stream.extractfile(item).read().decode("utf8")
             local_skills, characters = {}, {}
-            blocks = re.finditer(r"/\*\*((?:(?!\*/).)*)\*/\s*(?:export\s+)?define\s+(\w+)\s*\{(.*?)^\};", src, re.S | re.M)
+            pattern = r"/\*\*((?:(?!\*/).)*)\*/\s*(?:export\s+)?define\s+(\w+)\s*\{(.*?)^\};"
+            blocks = re.finditer(pattern + ("?" if extended else ""), src, re.S | re.M)
             for match in blocks:
                 doc, kind, body = match.groups()
                 key = re.search(r"@id\s+(\d+)", doc)

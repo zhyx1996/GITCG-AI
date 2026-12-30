@@ -1,4 +1,4 @@
-"""Single-table local human vs Transformer, using Piovium's interactive RPC client."""
+"""Session-isolated local human vs Transformer, using Piovium's interactive RPC client."""
 import os
 os.environ.setdefault("GITCG_RULES", "v7.3.0")
 import argparse
@@ -12,13 +12,14 @@ from secrets import randbelow, token_hex
 from tempfile import TemporaryDirectory
 from threading import Event, Thread, Lock
 import traceback
+from time import monotonic
 
 from gitcg import thread_initialize, thread_cleanup
 from gitcg.proto.rpc_pb2 import Response
 from google.protobuf.json_format import MessageToDict, ParseDict, ParseError
-from .match import match, SELECTABLE_DECKS
+from .match import match, SELECTABLE_DECKS as PRESETS
 from .studio import module
-from .play_assets import adapt, image
+from .play_assets import adapt, image, metadata
 from teacher.view import load_cards
 
 
@@ -54,6 +55,40 @@ class Table:
         self.waiting = None
         self.lock = Lock()
         self.opening = []
+        self.poll_lock = Lock()
+        self.cursor = 0
+        self.last_event = None
+        self.last_state = None
+        self.last_answer = None
+        self.touched = monotonic()
+
+    def poll(self, after):
+        # One outstanding event per browser. A lost HTTP response can be replayed.
+        with self.poll_lock:
+            if after is not None:
+                if type(after) is not int or after < 0:
+                    raise ValueError("invalid cursor")
+                if after == self.cursor - 1:
+                    return self.last_event
+                if after != self.cursor:
+                    raise ValueError("stale cursor")
+            try:
+                event = self.events.get(timeout=10)
+            except Empty:
+                return dict(error="对局已关闭") if self.closed.is_set() else {}
+            if "notify" in event:
+                self.last_state = event["notify"]["state"]
+            self.cursor += 1
+            self.last_event = dict(event, cursor=self.cursor)
+            return self.last_event
+
+    def resume(self):
+        with self.poll_lock, self.lock:
+            event = self.last_event or {}
+            if "rpc" in event and (not self.waiting or self.waiting[0] != event["serial"]):
+                event = {}
+            return dict(after=self.cursor, state=self.last_state,
+                        pending=event if "notify" not in event else {})
 
     def close(self):
         self.closed.set()
@@ -93,7 +128,17 @@ class Table:
                         raise ValueError(self.recorder.errors)
                     self.recorder.pending[-1]["provenance"]["used_dice"] = list(reply.action.used_dice)
                 else:
-                    self.opening.append(dict(serial=self.serial, response=wire(reply)))
+                    record = dict(serial=self.serial, response=wire(reply))
+                    if self.save:
+                        from .preparation import human_choice
+                        try:
+                            sample = human_choice(self.recorder, request, reply)
+                            sample["provenance"]["serial"] = self.serial
+                            self.recorder.run.preparation.append(sample)
+                        except (ValueError, KeyError, IndexError, TypeError) as error:
+                            # A failed training export must never block a valid game RPC.
+                            record["unmapped"] = type(error).__name__
+                    self.opening.append(record)
                 return reply
         except Exception:
             traceback.print_exc()
@@ -103,9 +148,12 @@ class Table:
     def submit(self, data):
         with self.lock:
             answer = data["response"]
+            if self.last_answer == (data["serial"], answer):
+                return
             if self.closed.is_set() or self.waiting != (data["serial"], answer["$case"]):
                 raise ValueError("stale")
             response = ParseDict({answer["$case"]: answer["value"]}, Response(), ignore_unknown_fields=True)
+            self.last_answer = (data["serial"], answer)
             self.waiting = None
             self.answers.put(response)
 
@@ -161,20 +209,25 @@ def serve(port, checkpoint):
     cards = load_cards()
     from nextgen.catalog import ASSETS, definitions
     archive = ASSETS / "piovium-7.3.tar.gz"
-    definitions73 = definitions(archive) if archive.exists() else {}
+    definitions73 = definitions(archive, extended=True) if archive.exists() else {}
+    source = Path(__file__).resolve().parents[1] / "data/arena/creators/bilibili-30888506.json"
+    deck = next(d for d in json.loads(source.read_bytes())["decks"]
+                if d["id"] == "bili-30888506-linea-dragon")
+    selectable = {**PRESETS, deck["id"]: deck}
     lists = {}
-    for name, deck in SELECTABLE_DECKS.items():
+    for name, deck in selectable.items():
         items = []
         for key, count in Counter(deck["cards"]).items():
             text = definitions73[key][0] if key in definitions73 else cards.get(str(key), str(key))
             items.append(dict(name=text.split()[0], count=count, legend="*Legend" in text.split("。")[0]))
         lists[name] = items
-    decks = {k: d.get("names") or [cards.get(str(c),str(c)).split()[0] for c in d["characters"]]
-             for k,d in SELECTABLE_DECKS.items()}
+    decks = {k: d.get("names") or [(definitions73[c][0] if c in definitions73
+                                     else cards.get(str(c),str(c))).split()[0] for c in d["characters"]]
+             for k,d in selectable.items()}
     static = {"/": ("text/html", Path(__file__).with_suffix(".html").read_bytes()),
               "/ui.js": ("text/javascript", adapt(module("0.23.0"),port))}
     lock = Lock()
-    current = None
+    tables = {}
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self,*args):
@@ -186,20 +239,26 @@ def serve(port, checkpoint):
             self.send_header("Content-Length",str(len(body)))
             self.send_header("Cache-Control","private, max-age=86400" if kind.startswith("image/") else "no-store")
             self.end_headers()
-            self.wfile.write(body)
+            try:
+                self.wfile.write(body)
+            except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+                self.close_connection = True
 
         def do_GET(self):
-            if self.path == "/decks":
+            if self.path == "/health":
+                with lock:
+                    active = sum(not t.closed.is_set() for t in tables.values())
+                self.send_data("application/json", json.dumps(dict(active=active)).encode())
+            elif self.path == "/decks":
                 self.send_data("application/json",json.dumps(dict(decks=decks,lists=lists,recordingControl=True,model=selected().parent.name)).encode())
             elif self.path in static:
                 self.send_data(*static[self.path])
-            elif self.path.startswith("/assets/") and (hit := image(self.path)):
+            elif self.path.startswith("/assets/") and (hit := metadata(self.path) or image(self.path)):
                 self.send_data(*hit)
             else:
                 self.send_error(404)
 
         def do_POST(self):
-            nonlocal current
             origin = f"http://127.0.0.1:{port}"
             if self.headers.get("Origin") != origin or self.headers.get("Content-Type") != "application/json":
                 return self.send_error(403)
@@ -208,25 +267,32 @@ def serve(port, checkpoint):
                 if not 0 < n <= 8192:
                     raise ValueError()
                 body = json.loads(self.rfile.read(n))
+                if not isinstance(body, dict):
+                    raise ValueError("invalid request")
                 if self.path == "/start":
-                    pair = [SELECTABLE_DECKS[body[k]] for k in ("me","bot")]
+                    pair = [selectable[body[k]] for k in ("me","bot")]
                     with lock:
-                        if current:
-                            current.close()
-                        current = t = Table()
+                        for key, old in list(tables.items()):
+                            if old.closed.is_set() and monotonic() - old.touched > 120:
+                                del tables[key]
+                        if sum(not x.closed.is_set() for x in tables.values()) >= 3:
+                            return self.send_error(429)
+                        t = Table()
+                        tables[t.id] = t
                         Thread(target=t.run,args=(pair,selected()),daemon=True).start()
                     result = dict(id=t.id,saving=t.save)
                 else:
-                    t = current
-                    if not t or t.id != body["id"]:
+                    with lock:
+                        t = tables.get(body["id"])
+                        if t:
+                            t.touched = monotonic()
+                    if not t:
                         return self.send_error(409)
                     result = {}
                     if self.path == "/next":
-                        try:
-                            result = t.events.get(timeout=10)
-                        except Empty:
-                            if t.closed.is_set():
-                                result = dict(error="对局已关闭")
+                        result = t.poll(body.get("after"))
+                    elif self.path == "/resume":
+                        result = t.resume()
                     elif self.path == "/answer":
                         t.submit(body)
                     elif self.path == "/stop":

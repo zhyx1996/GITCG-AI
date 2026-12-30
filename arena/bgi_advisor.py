@@ -8,7 +8,7 @@ import subprocess
 import time
 
 from .bgi_launcher import GROUP, inspect_install, running
-from .gcg_candidates import Rules, model_row
+from .gcg_candidates import Rules, capture_engine, model_row
 from .gcg_service import Board
 
 ADDRESS = ("127.0.0.1", 18763)
@@ -17,6 +17,7 @@ WAIT = "等待新的玩家视角快照"
 
 def suggestion(row, engine, names, selected=None, detail=None):
     import torch
+    from .advice_policy import score_actions
     meta = row["_capture_meta"]
     # The opponent's dice count alone is the expected player view.
     if meta.get("skipped_numbers") or set(meta.get("warnings", [])) - {"dice_opponent_count_only"}:
@@ -25,9 +26,7 @@ def suggestion(row, engine, names, selected=None, detail=None):
     if not actions:
         return "等待己方行动和可用候选"
     with torch.inference_mode():
-        inputs = engine.policy.batch_inputs([row], engine.catalog)
-        output = engine.policy(**{k: v.to(engine.device) for k, v in inputs.items()})
-        scores = output[0][0][:len(actions)]
+        actions, scores, value = score_actions(row, engine)
         if not torch.isfinite(scores).all():
             return "评分异常，暂停建议"
         action = actions[scores.argmax().item()]
@@ -35,13 +34,13 @@ def suggestion(row, engine, names, selected=None, detail=None):
         selected.append(action)
     if detail is not None:
         detail["top"] = [describe(actions[i], row, names) for i in scores.argsort(descending=True,stable=True)[:3].tolist()]
-        if len(output)>1 and output[1] is not None and torch.isfinite(output[1][0]):
-            detail["value"] = float(output[1][0].sigmoid())
+        if value is not None and torch.isfinite(value):
+            detail["value"] = float(value.sigmoid())
     label = describe(action, row, names)
     return f"第{meta['round']}回合 #{meta['seq']} 建议（候选不完整） {label}"
 
 
-def describe(action, row, names):
+def describe(action, row, names, *, used_dice=None):
     refs = {e["ref"]: str(e.get("card_id", "")) for e in row["entities"]}
 
     def name(key):
@@ -57,6 +56,16 @@ def describe(action, row, names):
     for target in [action.get("target"), *action.get("extra_targets", [])]:
         if target:
             label += " → " + name(refs.get(target, target))
+    faces = dict(cryo="冰", hydro="水", pyro="火", electro="雷", anemo="风",
+                 geo="岩", dendro="草", omni="万能")
+    if used_dice is None:
+        paid = {face: action.get("features", {}).get("payment_" + face, 0) for face in faces}
+    else:
+        from bridge import ELEMENTS
+        paid = {face: used_dice.count(i) for i,face in enumerate(ELEMENTS, 1)}
+    cost = [f"{n}{faces[face]}" for face,n in paid.items() if n]
+    if cost:
+        label += "（用" + "、".join(cost) + "）"
     return label
 
 
@@ -202,10 +211,8 @@ def main():
     if args.execute_pve and args.source != Path("runs/gcg-service/player-snapshots.jsonl"):
         parser.error("execution requires default live input")
     os.environ["GITCG_RULES"] = "v7.3.0"
-    from agents.inference import Inference
-    from .mcp_server import DEFAULT_CHECKPOINT
-    from nextgen.catalog import Catalog
-    checkpoint = args.checkpoint or DEFAULT_CHECKPOINT
+    from .mcp_server import default_checkpoint
+    checkpoint = args.checkpoint or default_checkpoint()
     with HTTPServer(ADDRESS, Handler) as server, Rules() as rules:
         server.timeout = .25
         server.message = WAIT
@@ -219,8 +226,7 @@ def main():
             server.reader = reader
             server.execution = reader.execution = Execution()
             print("已启用单局执行，仅限手动进入 NPC 对局", flush=True)
-        reader.engine = Inference(checkpoint=checkpoint)
-        reader.engine.catalog = Catalog(rules="v7.3.0")
+        reader.engine = capture_engine(checkpoint)
         print(checkpoint, reader.engine.device, WAIT, "Ctrl+C 停止", flush=True)
         if args.bettergi:
             launch_group(args.bettergi)

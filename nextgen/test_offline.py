@@ -2,6 +2,7 @@ import unittest
 
 import torch
 
+from agents.adapters import DATA, DECKS, EXPERT_DECKS
 from .offline import actor_parameters, advantage_weights, eligible, split
 from .policy import Policy
 from .local_data import schedule
@@ -20,12 +21,23 @@ class OfflineTest(unittest.TestCase):
     def test_expert_rotation(self):
         games = list(schedule(91240, 24, [], True))
         self.assertEqual(len(games), 48)
+        self.assertEqual({g[2][0]["id"] for g in games[::2]}, set(EXPERT_DECKS))
+        for _, agents, decks, _ in games:
+            for agent, deck in zip(agents, decks, strict=True):
+                if agent == "expert":
+                    self.assertIn(deck["id"], EXPERT_DECKS)
         for first, second in zip(games[::2], games[1::2]):
             self.assertEqual(first[1][0], "expert")
             self.assertEqual(first[1], second[1][::-1])
             self.assertEqual(first[2], second[2][::-1])
             self.assertEqual(first[3], second[3])
         self.assertEqual(sum(first == second for _, _, (first, second), _ in games), 12)
+
+    def test_expert_decks_match_pinned_worker(self):
+        if not (DATA/"deck.js").is_file():
+            self.skipTest("local expert scripts not installed")
+        source = (DATA/"deck.js").read_text("utf8").split("// @module common-host")[0]
+        self.assertEqual({k for k in DECKS if 'case "' + k + '": {' in source}, set(EXPERT_DECKS))
 
     def test_actor_layers(self):
         model = Policy().eval().requires_grad_(False)

@@ -61,6 +61,19 @@ def messages(row, events, cards, legend_used, version=VERSION):
         used.add(key)
         refs[e["ref"]] = i
         info = {k: f[k] for k in ("slot", "hp", "max_hp", "energy", "max_energy", "uses", "cost") if k in f}
+        detail = row.get("card_details", {}).get(e["ref"], {})
+        if detail.get("per_round"):
+            info["本回合尚有触发次数"] = True
+        if detail.get("mods"):
+            info["附件"] = detail["mods"]
+        if kind == "hand_card":
+            mods = row.get("own_modifiers", [])
+            slot = f.get("slot", -1)
+            attachments = mods[slot] if 0 <= slot < len(mods) else detail.get("mods", [])
+            for mod in attachments:
+                label = {201: "增费", 202: "减费", 204: "电击层数", 206: "赋能", 207: "不可调和", 208: "效果无效"}.get(mod["id"])
+                if label and mod.get("count", 1):
+                    info[label] = info.get(label, 0) + mod.get("count", 1) if mod["id"] in (201, 202, 204) else True
         if f.get("active"):
             info["出战"] = True
         if f.get("aura_count"):

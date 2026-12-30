@@ -12,11 +12,11 @@ an opponent hand card, die face, or legal action.
 """
 from __future__ import annotations
 
-from functools import lru_cache
 import math
 from typing import Any
 
 from .protocol_input import FACES
+from .capture_definitions import add_definitions, definitions
 from .visible_snapshot import PUBLIC
 
 _ELEMENT_NAMES = tuple(FACES[:7])
@@ -124,39 +124,9 @@ def _token_values(tokens: dict[str, Any] | None) -> dict[int, int]:
     return result
 
 
-@lru_cache(maxsize=1)
-def _catalog():
-    """Load the frozen card table only when an attached card must be typed."""
-    try:
-        from nextgen.catalog import Catalog
-        return Catalog()
-    except (FileNotFoundError, OSError, ValueError):
-        return None
-
-
 def _attachment_kind(card_id: int | None) -> str:
-    """Classify an attached entity without guessing from player identity.
-
-    The frozen 7.2 catalogue provides the authoritative action-card kind.
-    Live 7.3 cards absent from that catalogue fall back to the stable Piovium
-    definition-number convention for equipment; every other attachment is a
-    character status.  Tokens are preserved either way.
-    """
-    if card_id is None:
-        return "status"
-    catalog = _catalog()
-    if catalog is not None:
-        position = catalog.position(card_id)
-        if position:
-            from nextgen.catalog import KINDS, TEXT
-            structured = catalog.features[position, TEXT:]
-            kinds = structured[1:1 + len(KINDS)]
-            if bool(kinds[KINDS.index("equipment")]):
-                return "equipment"
-            if bool(kinds[KINDS.index("status")]) or bool(
-                    kinds[KINDS.index("combatStatus")]):
-                return "status"
-    return "equipment" if 312000 <= card_id < 313000 else "status"
+    """Use the pinned rules without loading a text encoder for every viewer."""
+    return "equipment" if str(card_id) in definitions()["equipment"] else "status"
 
 
 def _token_features(tokens: dict[int, int], kind: str) -> dict[str, int | float]:
@@ -387,9 +357,22 @@ def context_to_row(
     for key in ("round", "own_turn"):
         if key in record:
             row["global"][key] = _finite(record[key])
+    engine_phase = {"mulligan": 0, "choose_active": 1, "roll": 2, "action": 3, "end": 4}
+    if (row["phase"] in engine_phase and "own_turn" in record
+            and "ended_round" in record["self"] and protocol_phase != "fin"):
+        row["decision_context"] = dict(engine_phase=engine_phase[row["phase"]],
+                                       turn_is_self=bool(record["own_turn"]),
+                                       self_ended=bool(record["self"]["ended_round"]))
     opponent = record["opponent"]
     if "ended_round" in opponent:
         row["global"]["opp_ended_round"] = int(bool(opponent["ended_round"]))
+
+    def keep_details(item, owner):
+        if not item.get("shown") or not item.get("modifiers"):
+            return
+        mods = [dict(id=_uint(m["id"], "attachment id"),
+                     tokens=_token_values(m.get("tokens"))) for m in item["modifiers"]]
+        row.setdefault("card_details", {})[owner] = dict(mods=mods)
 
     for side in ("self", "opponent"):
         data = record[side]
@@ -402,6 +385,7 @@ def context_to_row(
             for slot, card in enumerate(data.get("hand", [])):
                 entity, resources = _context_card(
                     card, side, "hand_card", f"self/hand_card/{slot}", slot=slot)
+                keep_details(card, entity["ref"])
                 row["entities"].append(entity)
                 row["resources"].extend(resources)
 
@@ -424,6 +408,7 @@ def context_to_row(
                 ref = f"{char_ref}/{kind}/{index}"
                 entity, resources = _context_card(
                     attachment, side, kind, ref, slot=slot)
+                keep_details(attachment, entity["ref"])
                 row["entities"].append(entity)
                 row["resources"].extend(resources)
                 if kind == "equipment":
@@ -440,9 +425,11 @@ def context_to_row(
                 ref = f"{side}/{kind}/{slot}"
                 entity, resources = _context_card(
                     card, side, kind, ref, slot=slot if kind != "status" else None)
+                keep_details(card, entity["ref"])
                 row["entities"].append(entity)
                 row["resources"].extend(resources)
 
+    add_definitions(row)
     refs = {entity["ref"] for entity in row["entities"]}
     if len(refs) != len(row["entities"]):
         raise ValueError("duplicate entity reference")

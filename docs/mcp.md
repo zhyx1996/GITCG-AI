@@ -35,6 +35,10 @@ python -m unittest arena.test_mcp
 
 ### 训练与视频记录
 
+临场变招对手仅有 raiden、iansan、moonbloom、mozailu、ailin、consecrated 六套脚本。调用 `decks(name)` 可检查返回的 `expert` 标记。使用其他卡组挑战临场变招时，需显式指定支持的 `opponent_deck`。轮换脚本与赛事卡组淘汰互相独立。
+
+归档时保留按槽位对应的 `own_modifiers` 和可见实体的 `card_details`。旧记录缺失的附件不补全。`report.json` 包含双方初始牌序，`spectator-private.json` 和双方决策文件也可能包含私有信息。它们只能用于赛后复盘，不可作为决策输入。预览和后续状态仅作训练标签。
+
 每次 `play` 提交最新 `decision`、一个 `action` 编号和一句中文 `reason`。首次行动前填写 `strategy`，每回合首次行动填写 `round_plan`，每段连续快速行动填写 `action_sequence_plan`。局势变化后在下一次 play 更新计划。
 
 终局会在 `runs/mcp/<game_id>/` 保存 `agent.jsonl`、标准化 `training.jsonl` 和 `report.json`。调用 `recording(game_id)` 获取相对路径。`training.jsonl` 只含行动座位可见状态，可作为训练素材候选，仍需按胜率、合法性和来源筛选。视频制作可用 `agent.jsonl` 的字幕字段配合 studio 观战回放。

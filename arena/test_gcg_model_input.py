@@ -9,6 +9,48 @@ from arena.test_protocol_input import duel
 
 
 class GcgModelInputTest(unittest.TestCase):
+    def test_definition_costs_and_visible_effects_without_action_request(self):
+        def card(cid, **kw):
+            return dict(card_id=cid, shown=True, **kw)
+        mine = dict(ended_round=True, hand=[
+            card(332005), card(312011, modifiers=[dict(id=204)]),
+            card(312011), card(330012), card(99999999)],
+            characters=[card(1315, active=True, tokens={"28": 5, "29": 6},
+                             attachments=[card(313001), card(106)]),
+                        card(1101, attachments=[card(303303)])],
+            statuses=[card(210, tokens={"8": 2})])
+        other = dict(hand=[card(312011, modifiers=[dict(id=204)])],
+                     characters=[card(1101, active=True, attachments=[card(221021)])])
+        row = context_to_row({"schema": "gcg-context-v1", "phase": "action",
+                              "own_turn": False, "self": mine, "opponent": other})
+        self.assertFalse(row["legal_actions"])
+        self.assertTrue(row["decision_context"]["self_ended"])
+        prices = dict(row["state_costs"])
+        self.assertEqual(prices["self/hand_card/0"], [0] * 12)
+        self.assertEqual(prices["self/hand_card/1"][0], 2)
+        self.assertEqual(prices["self/hand_card/3"][10], 1)
+        self.assertIsNone(prices["self/hand_card/4"])
+        self.assertEqual(prices[3130011][0], 2)
+        self.assertIn(13153, prices)
+        self.assertNotIn(11011, prices)
+        details = row["card_details"]
+        self.assertEqual(details["self/hand_card/1"]["tags"], 2)
+        self.assertNotIn("tags", details["self/hand_card/2"])
+        self.assertEqual(details["self/character/0/equipment/0"]["equipment"], 3)
+        self.assertEqual(details["self/character/0"]["tags"], 4 | 2)
+        self.assertEqual(details["self/character/1"]["tags"], 2)
+        self.assertNotIn("opponent/character/0", details)
+        self.assertFalse(any(key.startswith("opponent/hand") for key in details))
+        active = next(e["features"] for e in row["entities"] if e["ref"] == "self/character/0")
+        self.assertEqual((active["energy"], active["max_energy"]), (5, 3))
+        resources = {r["name"]: r for r in row["resources"]}
+        self.assertEqual(resources["fightingSpirit"]["cap"], 6)
+        self.assertEqual(resources["usage"]["value"], 2)
+        mine["statuses"][0]["tokens"]["8"] = 0
+        spent = context_to_row({"schema": "gcg-context-v1", "phase": "action",
+                                "own_turn": True, "self": mine, "opponent": other})
+        self.assertEqual(spent["card_details"]["self/character/0"]["tags"], 4)
+
     def test_generated_cards_and_deck_count(self):
         b = Board()
         b.feed(duel(1))

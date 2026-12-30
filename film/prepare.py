@@ -84,7 +84,7 @@ def build(
         chapter.update(
             seat=seat,
             step=index,
-            plans=previous[seat],
+            plans=dict(previous[seat]),
             reason=action.get("reason", ""),
         )
         if index in values:

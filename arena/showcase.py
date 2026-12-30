@@ -2,14 +2,14 @@
 from pathlib import Path
 import json
 from uuid import uuid4
-from .match import match, DECKS
+from .match import match, DECKS, EXPERT_DECKS
 
 def main():
     dest=Path('runs/matches')/('gallery-'+uuid4().hex[:8])
     dest.mkdir(parents=True)
     print(dest,flush=True)
     links=[]
-    matches=[('expert','bench' if k=='raiden' else 'dstcg',k,'bench') for k in DECKS if k!='bench']
+    matches=[('expert','bench' if k=='raiden' else 'dstcg',k,'bench') for k in EXPERT_DECKS]
     matches.extend([('transformer','rule','raiden','bench'),('dstcg','bench','iansan','bench')])
     reports=[]
     titles=['雷柯刻','伊嘉早','月绽放','莫早卢','爱林水','圣骸兽','未训练 Transformer','DSTCG']

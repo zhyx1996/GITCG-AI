@@ -15,9 +15,15 @@ class DeckPool:
     def __init__(self, path=DATA, *, exclude=frozenset(), latest_only=None):
         self.teams = defaultdict(list)
         self.exclude = frozenset(exclude)
+        # Keep the source archive intact. Apply persistent tournament exclusions
+        # to both absolute and relative references to the standard deck pool.
+        retired = (set(DATA.with_name("retired.txt").read_text(encoding="ascii").splitlines())
+                   if path.resolve() == DATA.resolve() else set())
         with path.open(encoding="utf8") as f:
             for line in f:
                 row = json.loads(line)
+                if row["id"] in retired:
+                    continue
                 if latest_only and row["latest"] != latest_only:
                     continue
                 if self.exclude.intersection(row["characters"] + row["cards"]):

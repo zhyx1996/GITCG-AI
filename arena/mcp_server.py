@@ -19,7 +19,7 @@ from gitcg import thread_cleanup, thread_initialize
 from mcp.server.fastmcp import FastMCP
 from pydantic import Field, StrictInt
 
-from agents.adapters import DECKS as SCRIPT_DECKS, SELECTABLE_DECKS as DECKS
+from agents.adapters import EXPERT_DECKS, SELECTABLE_DECKS as DECKS
 from teacher.rules import RULES, TERMS
 from teacher.view import RULES_HINT, compact, load_cards, messages
 from .match import match
@@ -32,6 +32,10 @@ LEGACY_DEFAULT = next((p for p in (KAVEH_LAST, Path("runs/v2-kaveh-01/last.pt"),
 
 
 def default_checkpoint():
+    from nextgen.opponent import completed
+    latest = completed()
+    if latest:
+        return latest
     from nextgen.publish_multi import RELEASE
     if (RELEASE/"manifest.json").is_file() and (RELEASE/"last.pt").is_file():
         return RELEASE/"last.pt"
@@ -149,7 +153,7 @@ def create_server(checkpoint=None, output=Path("runs/mcp")):
 
     @server.tool()
     def rules() -> dict[str, Any]:
-        """查看七圣召唤 7.2 行动规则、反应、术语和候选列含义。"""
+        """查看七圣召唤行动规则、反应、术语和候选列含义。"""
         return dict(rules=RULES_HINT + RULES.replace("只输出动作JSON。", ""), terms=TERMS,
                     usage="候选从0编号。费用为指定元素、同色、任意、能量。来源和目标引用当前实体编号。"
                           "调和元素为生成骰色，实付骰固定。每步核对最新局面、对方结束状态与行动权，再调整计划。"
@@ -157,11 +161,12 @@ def create_server(checkpoint=None, output=Path("runs/mcp")):
 
     @server.tool()
     def decks(name: str | None=None) -> dict[str, Any]:
-        """列出预设牌组及角色。传入名称查看构筑，牌表不代表抽取顺序。临场变招不支持 bench。"""
+        """列出预设牌组及角色。传入名称查看构筑和临场变招支持情况，牌表不代表抽取顺序。"""
         if name is not None:
             if name not in DECKS:
                 raise ValueError("unknown deck")
-            return dict(characters=DECKS[name]["characters"], cards=sorted(DECKS[name]["cards"]))
+            return dict(characters=DECKS[name]["characters"], cards=sorted(DECKS[name]["cards"]),
+                        expert=name in EXPERT_DECKS)
         return {name: deck.get("names") or [cards.get(str(key), str(key)).split()[0]
                                              for key in deck["characters"]]
                 for name, deck in DECKS.items()}
@@ -183,8 +188,10 @@ def create_server(checkpoint=None, output=Path("runs/mcp")):
         concise 仅列卡名，详情用 definitions 查。"""
         nonlocal game
         rival = opponent_deck or deck
-        if deck not in DECKS or rival not in DECKS or (opponent == "expert" and rival not in (SCRIPT_DECKS.keys() - {"bench"})):
+        if deck not in DECKS or rival not in DECKS:
             raise ValueError("unsupported deck")
+        if opponent == "expert" and rival not in EXPERT_DECKS:
+            raise ValueError("unsupported expert deck, choose opponent_deck from " + ", ".join(EXPERT_DECKS))
         chosen_path = checkpoint or default_checkpoint()
         if opponent == "transformer" and not chosen_path.is_file():
             raise ValueError("server needs --checkpoint")
@@ -201,7 +208,7 @@ def create_server(checkpoint=None, output=Path("runs/mcp")):
     def state() -> dict[str, Any]:
         """重新读取当前玩家可见局势、近期公开事件和候选。不会推进对局。"""
         with lock:
-            return game.current if game else dict(status="idle")
+            return game.current if game else dict(status="idle", default_transformer=(checkpoint or default_checkpoint()).parent.name)
 
     @server.tool()
     def play(decision: str, action: StrictInt, reason: Annotated[str, Field(min_length=1, max_length=120)],
@@ -224,10 +231,11 @@ def create_server(checkpoint=None, output=Path("runs/mcp")):
     @server.tool()
     def recording(game_id: str) -> dict[str, Any]:
         """获取已结束对局的训练素材文件路径和视频记录说明。只返回本地相对路径。"""
-        if not game or game.game_id != game_id:
-            raise ValueError("unknown game")
-        if game.current.get("status") != "finished":
-            raise ValueError("game is not finished")
+        with lock:
+            if not game or game.game_id != game_id:
+                raise ValueError("unknown game")
+            if game.current.get("status") != "finished":
+                raise ValueError("game is not finished")
         folder = output / game_id
         def display(path):
             try:
@@ -239,7 +247,8 @@ def create_server(checkpoint=None, output=Path("runs/mcp")):
                 "agent_log": display(folder/"agent.jsonl"),
                 "report": display(folder/"report.json"),
                 "video": "Use agent_log plus report with arena studio/spectator.",
-                "privacy": "仅含行动座位可见信息，未保存对手隐藏手牌、骰子或牌库顺序。"}
+                "privacy": "training.jsonl 与 agent.jsonl 仅记录行动座位视角和训练标签。"
+                           "report.json 含双方初始牌序，完整回放可能含双方私有信息，仅用于赛后复盘。"}
 
     @server.tool()
     def abandon(game_id: str) -> dict[str, Any]:

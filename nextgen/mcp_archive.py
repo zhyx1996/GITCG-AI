@@ -12,7 +12,8 @@ from .catalog import RULES
 SCHEMA = "piovium-training-archive-v1"
 MCP_SCHEMA = "piovium-mcp-training-v1"
 ROW_FIELDS = ("phase", "global", "entities", "legal_actions", "history",
-              "resources", "chosen", "next_public_count", "card_ledger", "preview_v1")
+              "resources", "chosen", "next_public_count", "card_ledger", "preview_v1",
+              "own_modifiers", "card_details", "decision_context", "planning", "planning_targets", "state_costs")
 
 
 def compact(value):
@@ -21,14 +22,98 @@ def compact(value):
 
 def visible_observation(observation):
     require(isinstance(observation, dict), "invalid observation")
+    if "decision_context" in observation:
+        ctx = observation["decision_context"]
+        require(isinstance(ctx, dict) and set(ctx) == {"engine_phase", "turn_is_self", "self_ended"}
+                and type(ctx["engine_phase"]) is int and 0 <= ctx["engine_phase"] <= 4
+                and type(ctx["turn_is_self"]) is bool and type(ctx["self_ended"]) is bool,
+                "invalid decision context")
     for entity in observation["entities"]:
         if entity.get("side") != "opponent":
             continue
         require(entity.get("kind") not in ("hand_card", "visible_choice"),
                 "opponent hidden hand leaked")
         features = entity.get("features", {})
-        require(not any(key.startswith("dice_") and key != "dice_count" for key in features),
+        require(not any((key.startswith("dice_") and key != "dice_count")
+                        or key in ("on_dice", "off_dice", "dice") for key in features),
                 "opponent hidden dice leaked")
+    visible = {e["ref"] for e in observation["entities"] if e["kind"] != "team"}
+    owners = {e["ref"]: e["kind"] for e in observation["entities"] if e["side"] == "self"}
+    for item in observation.get("state_costs", []):
+        require(isinstance(item, list) and len(item) == 2, "invalid state cost")
+        key, cost = item
+        require((type(key) is int and 0 < key < 2**31) or
+                (isinstance(key, str) and owners.get(key) == "hand_card"), "invalid cost owner")
+        require(cost is None or (isinstance(cost, list) and len(cost) == 12
+                and all(type(v) is int and 0 <= v < 2**31 for v in cost)), "invalid definition cost")
+    for item in observation.get("planning", []):
+        require(isinstance(item, list) and len(item) == 5, "invalid planning record")
+        kind, key, status, flag, cost = item
+        require((kind == "use_skill" and type(key) is int and 0 < key < 2**31)
+                or (isinstance(key,str) and (
+                    (kind == "switch_active" and owners.get(key) == "character")
+                    or (kind in ("play_card","elemental_tuning") and owners.get(key) == "hand_card"))),
+                "invalid planning source")
+        require(type(status) is int and 0 <= status <= 6 and type(flag) is bool
+                and isinstance(cost,list) and len(cost) == 12
+                and all(type(v) is int and 0 <= v < 2**31 for v in cost), "invalid planning info")
+    for link in observation.get("planning_targets", []):
+        require(isinstance(link, list) and len(link) == 2, "invalid planning link")
+        index, slots = link
+        require(type(index) is int and 0 <= index < len(observation.get("planning", []))
+                and observation["planning"][index][0] in ("play_card", "use_skill")
+                and isinstance(slots, list) and slots
+                and all(isinstance(ref, str) and ref in visible for ref in slots), "invalid public target")
+    for resource in observation.get("resources", []):
+        require(resource["owner"] in visible, "hidden resource owner")
+    for entry in observation.get("card_ledger", {}).get("cards", []):
+        require(len(entry) == 6 and entry[0] in (0, 1) and
+                (not entry[0] or (entry[3] > 0 and not any(entry[i] for i in (2, 4, 5)))),
+                "private opponent ledger")
+
+    def validate_mods(mods):
+        require(isinstance(mods, list), "invalid attachments")
+        for mod in mods:
+            require(isinstance(mod, dict) and mod.keys() <= {"id", "count"} and
+                    type(mod.get("id")) is int and mod["id"] > 0 and
+                    type(mod.get("count", 1)) is int and 0 <= mod.get("count", 1) <= 2**31-1,
+                    "invalid attachment")
+
+    for ref, detail in observation.get("card_details", {}).items():
+        require(ref in visible and isinstance(detail, dict) and detail.keys() <= {"mods", "per_round", "counters", "quote", "attachment_counters", "tags", "equipment"}
+                and type(detail.get("per_round", False)) is bool, "invalid attachment owner or detail")
+        for field in ("tags", "equipment"):
+            if field in detail:
+                require(type(detail[field]) is int and 0 <= detail[field] < 2**32, "invalid entity flag")
+        if "quote" in detail:
+            q = detail["quote"]
+            require(ref.startswith("self/hand_card/") and isinstance(q, dict)
+                    and set(q) == {"cost", "playable"} and type(q["playable"]) is bool
+                    and isinstance(q["cost"], list) and len(q["cost"]) == 12
+                    and all(type(v) is int and 0 <= v < 2**31 for v in q["cost"]), "invalid hand quote")
+        if "counters" in detail:
+            from .features import DESCRIPTION_KEYS
+            counters = detail["counters"]
+            require(isinstance(counters, dict) and counters.keys() <= DESCRIPTION_KEYS and
+                    all(type(v) is int and 0 <= v < 10**9 for v in counters.values()), "invalid card counters")
+        validate_mods(detail.get("mods", []))
+        if "attachment_counters" in detail:
+            from .features import DESCRIPTION_KEYS
+            nested = detail["attachment_counters"]
+            require(isinstance(nested, list) and len(nested) == len(detail.get("mods", []))
+                    and all(isinstance(c,dict) and c.keys() <= DESCRIPTION_KEYS and
+                            all(type(v) is int and 0 <= v < 10**9 for v in c.values()) for c in nested),
+                    "invalid attachment counters")
+    if "own_modifiers" in observation:
+        native = observation["own_modifiers"]
+        slots = [e["features"]["slot"] for e in observation["entities"]
+                 if e["side"] == "self" and e["kind"] == "hand_card"]
+        require(isinstance(native, list) and sorted(slots) == list(range(len(native))),
+                "hand attachment slot mismatch")
+        for i, mods in enumerate(native):
+            validate_mods(mods)
+            detail = observation.get("card_details", {}).get(f"self/hand_card/{i}", {})
+            require(detail.get("mods", mods) == mods, "conflicting hand attachments")
 
 
 def game_records(folder):

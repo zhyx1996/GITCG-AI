@@ -7,7 +7,7 @@ import random
 from tempfile import TemporaryDirectory
 
 import torch
-from agents.adapters import DECKS
+from agents.adapters import DECKS, EXPERT_DECKS
 from arena.match import match
 from arena.pool import DeckPool
 from baseline.baseline import ENGINE, RULES
@@ -19,7 +19,7 @@ from .policy import Policy, losses
 def collect(seed):
     pool = DeckPool()
     rng = random.Random(seed)
-    presets = sorted(set(DECKS) - {"bench"})
+    presets = sorted(EXPERT_DECKS)
     splits = {"train": [], "validation": [], "test": []}
     seen, games = set(), []
     for number in range(12):

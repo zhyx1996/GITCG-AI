@@ -8,7 +8,10 @@ def extend(jobs, arena, roster, base, cp):
     from .ppo_suite import DECKS, EXPERTS
     rng = random.Random(base + 50000)
     excluded = {tuple(sorted(d['characters'])) for d in roster}
-    teams = rng.sample(sorted(set(arena.teams)-excluded), 300)
+    # The retired pool can be smaller than the legacy 300-team audit sample.
+    # Cover every remaining team in that case without reusing any team twice.
+    teams = rng.sample(sorted(set(arena.teams)-excluded),
+                       min(300, len(arena.teams)-len(excluded)))
     # Existing evaluation has 18 pairs per deck. Extend to 84 pairs each.
     for i in range(126, 84*7):
         for seat in (0,1):
@@ -18,11 +21,26 @@ def extend(jobs, arena, roster, base, cp):
         for seat in (0,1):
             jobs.append((base+2000+i,'expert',seat,deck,dict(DECKS[EXPERTS[i%6]]),cp))
 
+def additional_pairs(multi, base, checkpoint):
+    """One seat pair per missing focus deck and expert, outside the legacy score."""
+    from .v32_pool import focus_pool, roster
+    from .ppo_suite import DECKS, EXPERTS
+    covered = {d["id"] for d in multi} | {"kaveh"}
+    missing = [d for d, _ in focus_pool(roster(multi)) if d["id"] not in covered]
+    for i, deck in enumerate(missing):
+        for j, name in enumerate(EXPERTS):
+            for seat in (0, 1):
+                yield (base + 4000 + i*len(EXPERTS) + j, "expert", seat,
+                       dict(deck), dict(DECKS[name]), checkpoint)
+
+
 def compare(before, after):
     if before.keys()!=after.keys():
         raise ValueError('unpaired evaluation')
     groups=defaultdict(list)
     for k,v in before.items():
+        if k[1] not in (0, 1) or (k[0], 1-k[1], *k[2:]) not in before:
+            raise ValueError("missing matching seat")
         groups[k[0]].append(after[k]-v)
     if any(len(x)!=2 for x in groups.values()):
         raise ValueError('missing seat')
@@ -47,7 +65,8 @@ def audit(folder, roster, batches):
             if key in groups[name]:
                 raise ValueError('duplicate game')
             groups[name][key]=int(r['won'])
-        if len(groups['random'])!=600 or any(len(groups[d])!=168 for d in [*ids,'kaveh']):
+        random_target = 2 * min(300, len(arena.teams)-len({tuple(sorted(d['characters'])) for d in roster}))
+        if len(groups['random'])!=random_target or any(len(groups[d])!=168 for d in [*ids,'kaveh']):
             raise ValueError('unexpected evaluation size')
         return groups
     baseline=load(0)

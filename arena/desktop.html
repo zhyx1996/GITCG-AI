@@ -80,7 +80,7 @@ if(page===1){
  html+='</section>'+sideView(b.opponent,'对方',false)+sideView(b.self,'我方',true)
  }else html+='<section class="panel"><h2>数据源</h2><p>玩家快照文件'+(d.source?'已找到，等待新对局':'尚未找到')+'<br>runs/gcg-service/player-snapshots.jsonl</p>需要外部数据源写入完整开局快照及后续增量。</section>'
 }
-if(page===3)html='<section class="panel"><h2>BGE 文本编码对照</h2>'+table(['编码器','轮次','测试损失','实战局数','胜率'],d.arms.map(([a,e,l,n,w])=>[a,e==null?'待记录':e+' / 3',l?.toFixed(5)??'—',n+' / 600',n?(100*w/n).toFixed(1)+'%':'—']))+'<p>同一份 V2 权重，配对换座对战临场变招。未跑完时请勿直接比较胜率。</p></section><section class="panel"><h2>V3 全量预热</h2><p>验证集余弦误差　'+(d.warm.map(x=>x.toFixed(5)).join(' → ')||'待记录')+'<br>在线 PPO 已保存　'+d.batches+' / 4096 局</p>'+btn('logs','打开实验目录')+'</section>'
+if(page===3)html='<section class="panel"><h2>BGE 文本编码对照</h2>'+table(['编码器','轮次','测试损失','实战局数','胜率'],d.arms.map(([a,e,l,n,w])=>[a,e==null?'待记录':e+' / 3',l?.toFixed(5)??'—',n+' / 600',n?(100*w/n).toFixed(1)+'%':'—']))+'<p>同一份 V2 权重，配对换座对战临场变招。未跑完时请勿直接比较胜率。</p></section><section class="panel"><h2>V3 全量预热</h2><p>验证集余弦误差　'+(d.warm.map(x=>x.toFixed(5)).join(' → ')||'待记录')+'<br>'+d.stage+' 已训练　'+(d.total?d.batches+' / '+d.total+' 局':'待记录')+'</p>'+btn('logs','打开实验目录')+'</section>'
 if(page===4)html='<section class="panel"><h2>BetterGI</h2><p id="check">'+esc(check)+'</p>'+btn('check','检测本机安装','blue')+' '+btn('link','联动建议组')+'<p>仅检查路径、脚本和授权记录，不修改配置。</p></section><section class="panel"><h2>本地服务</h2><p>人机对战　127.0.0.1:8799　'+(d.model?'已连接':'未连接')+'<br>实时建议　127.0.0.1:18763　'+(d.advice!=null?'已连接':'未连接')+'</p>关闭窗口后，对战服务会保留。由本窗口启动的建议服务会在断开约 3 分钟后退出。</section>'
 if(d.errors.length)html+='<p>启动失败，请检查 runs/desktop-'+esc(d.errors[0])+'.log</p>'
 if($('#view').dataset.last!==html){$('#view').innerHTML=html;$('#view').dataset.last=html}

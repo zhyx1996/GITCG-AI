@@ -2,6 +2,23 @@ import unittest
 from arena.gcg_candidates import payment
 
 class Costs(unittest.TestCase):
+    def test_capture_keeps_checkpoint_vectors(self):
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        from .gcg_candidates import capture_engine
+        cat = SimpleNamespace(rules="v7.3.0", tuned_encoder="full", patch_sha="test")
+        with patch("agents.inference.Inference", return_value=SimpleNamespace(catalog=cat)):
+            self.assertIs(capture_engine("checkpoint.pt").catalog, cat)
+
+    def test_capture_rejects_wrong_tuned_version(self):
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        from .gcg_candidates import capture_engine
+        cat = SimpleNamespace(rules="v7.2.0", tuned_encoder="wrong")
+        with patch("agents.inference.Inference", return_value=SimpleNamespace(catalog=cat)):
+            with self.assertRaises(ValueError):
+                capture_engine("checkpoint.pt")
+
     def test_energy(self):
         self.assertIsNone(payment([dict(key=1,value=2)],[],1))
     def test_matching(self):

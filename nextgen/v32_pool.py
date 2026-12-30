@@ -126,3 +126,43 @@ def warmup(optimizer, n):
     for group in optimizer.param_groups:
         base = group.setdefault("warmup_base",group["lr"])
         group["lr"] = max(1e-6,base * WARMUP[min(n,len(WARMUP)-1)])
+
+
+C1_COUNTS = dict(current=102, history=64, expert=64, dstcg=26)
+
+
+def focus_pool(decks):
+    lookup = {d["id"]: d for d in decks}
+    return [(lookup[key] if key in lookup else DECKS[key], count) for key, count in (
+        ("bili-30888506-linea-dragon", 72), ("333dc672100bf90f", 30),
+        ("kaveh", 38), ("moonbloom", 32), ("raiden", 16), ("iansan", 16),
+        ("a470f8edfe2d70fd", 14), ("a2241df270b296e8", 14),
+        ("bili-30888506-flins", 12), ("bili-30888506-varka-1", 12))]
+
+
+def focus_jobs(n, weights, seed, decks, *, rotate=False):
+    rng = random.Random(seed+n)
+    pool = focus_pool(decks)
+    own = [d for d, count in pool for _ in range(count//2)]
+    rng.shuffle(own)
+    labels = [k for k, count in C1_COUNTS.items() for _ in range(count//2)]
+    rng.shuffle(labels)
+    # Two historical opponents per batch, equal quotas and mirrored seats.
+    rotation = [B_HISTORY[(2*n+i%2)%len(B_HISTORY)] for i in range(C1_COUNTS["history"]//2)]
+    for j, (label, deck) in enumerate(zip(labels, own, strict=True)):
+        rival = None
+        opponent = label
+        if label in ("current", "history"):
+            opponent = "transformer"
+            if label == "history":
+                rival = rng.choice(B_HISTORY)
+                if rotate:
+                    rival = rotation.pop()
+            options = [d for d, _ in pool if d["id"] != deck["id"]]
+            other = rng.choice(options + [d for d in options if d["id"] == "kaveh"]*4)
+        else:
+            other = DECKS[rng.choice(EXPERTS)]
+        index = n*256 + 2*j
+        for seat in (0, 1):
+            yield dict(index=index+seat, seed=seed+index, label=label, opponent=opponent,
+                       seat=seat, learner=str(weights(n)), rival=rival, decks=[dict(deck), dict(other)])

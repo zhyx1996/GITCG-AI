@@ -15,6 +15,9 @@ from teacher.collect import rule
 ROOT=Path(__file__).resolve().parent
 DATA=ROOT.parent/'.assets/agents'
 DECKS=json.loads((ROOT/'decks.json').read_bytes())
+# Only these presets have a strategy in the pinned deck.js. Keep the order
+# stable for seeded PPO schedules, independent of additions to the deck library.
+EXPERT_DECKS = ("raiden", "iansan", "moonbloom", "mozailu", "ailin", "consecrated")
 SELECTABLE_DECKS = {**DECKS, **json.loads((ROOT/'community.json').read_bytes())}
 CN="冰水火雷风岩草"
 EL=[x.title() for x in ELEMENTS]

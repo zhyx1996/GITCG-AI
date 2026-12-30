@@ -83,13 +83,24 @@ def side_context(field, cards, own):
     if own:
         side['dice_face_counts'] = {'dice_'+face: dice.count(i)
                                     for i, face in enumerate(FACES, 1)}
+    attached = attachments_by_owner(field)
+
+    def modifiers(ref):
+        result = []
+        for child in attached.get(uint(ref), []):
+            item = cards.get(child, {})
+            if not item.get("id") or not (own or item.get("is_show") is True):
+                return {}
+            result.append(dict(id=uint(item["id"]), tokens=raw_tokens(item, {})))
+        return {"modifiers": result} if result else {}
+
     for slot, ref in enumerate(hand):
         card = cards.get(uint(ref), {})
         shown = own or card.get('is_show') is True
         side['hand'].append(dict(slot=slot, shown=shown,
                                  card_id=uint(card['id']) if shown else None,
-                                 tokens=raw_tokens(card, CARD_TOKENS)))
-    attached = attachments_by_owner(field)
+                                 tokens=raw_tokens(card, CARD_TOKENS),
+                                 **(modifiers(ref) if own else {})))
     active = uint(field.get('on_stage_character_guid', 0))
     for slot, ref in enumerate(zone_refs(field, 'character_zone')):
         card = cards.get(uint(ref), {})
@@ -103,7 +114,8 @@ def side_context(field, cards, own):
             entry['attachments'].append(dict(
                 index=index, shown=visible,
                 card_id=uint(attached_card['id']) if visible else None,
-                tokens=raw_tokens(attached_card, CARD_TOKENS)))
+                tokens=raw_tokens(attached_card, CARD_TOKENS),
+                **(modifiers(attachment) if visible else {})))
         side['characters'].append(entry)
     for zone, key in (('summon_zone', 'summons'), ('assist_zone', 'supports'),
                       ('on_stage_zone', 'statuses')):
@@ -112,7 +124,8 @@ def side_context(field, cards, own):
             shown = card.get('is_show') is True
             side[key].append(dict(slot=slot, shown=shown,
                                   card_id=uint(card['id']) if shown else None,
-                                  tokens=raw_tokens(card, CARD_TOKENS)))
+                                  tokens=raw_tokens(card, CARD_TOKENS),
+                                  **(modifiers(ref) if shown else {})))
     return side
 
 

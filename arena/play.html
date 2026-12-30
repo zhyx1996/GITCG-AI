@@ -21,12 +21,27 @@ details div{padding:8px;background:#11212d;border-radius:8px}
 <div id="game" hidden><header><span id="status"></span><small id="quotes" hidden>手牌费用 · 上次行动时</small><details id="roll" hidden><summary></summary><div></div></details><div><button id="full">全屏</button> <button id="back">返回选牌</button></div></header><article></article></div>
 <script type="module">
 const $=s=>document.querySelector(s), me=$('#me'), bot=$('#bot'), go=$('#go'), info=$('#info'), status=$('#status')
-const post=async(path,data)=>{const res=await fetch('/'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)})
-if(!res.ok)throw Error('请求失败 '+res.status);return res.json()}
+const post=async(path,data)=>{
+ for(let attempt=0;;attempt++){
+  let res
+  try{
+   res=await fetch('/'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data),signal:AbortSignal.timeout(18000)})
+   if(res.ok)return await res.json()
+  }catch(err){
+   if(!['next','answer'].includes(path)||attempt>=4)throw Error('连接中断，请返回选牌重新开局')
+   status.textContent='连接中断，正在重试（'+(attempt+1)+'/4）'
+   await new Promise(resolve=>setTimeout(resolve,500*(attempt+1)))
+   continue
+  }
+  if(res.status===409)throw Error('对局已失效，服务可能已重启。请返回选牌重新开局')
+  if(res.status===429)throw Error('已有三局进行中，请先退出不用的对局')
+  throw Error('请求失败 '+res.status)
+ }
+}
 try{
 const {decks,model,lists}=await (await fetch('/decks')).json()
 for(const el of [me,bot])for(const [key,names] of Object.entries(decks).sort(([a],[b])=>Number(b.startsWith('lib'))*-1+Number(a.startsWith('lib'))))
- el.add(new Option(names.join(' · ')+'　 / '+({kaveh:'五秘传 · 专项训练版',kaveh_single:'单秘传'}[key]||key),key))
+ el.add(new Option(names.join(' · ')+'　 / '+({'bili-30888506-linea-dragon':'比利君 · 邪龙莉奈娅',kaveh:'五秘传 · 专项训练版',kaveh_single:'单秘传'}[key]||key),key))
 me.value='kaveh_single';bot.value='kaveh'
 function showLists(){
  for(const [el,id] of [[me,'#mine'],[bot,'#theirs']]){
@@ -43,11 +58,18 @@ const {createClient,updateHandQuotes}=await import('/ui.js')
 go.disabled=false
 go.onclick=async()=>{
  go.disabled=true
- let id,done=false
+ let id,done=false,after=0,restored=null
  try{
-  const back=async()=>{if(done||confirm('退出本局，返回卡组选择？')){done=true;try{await post('stop',{id})}finally{location.reload()}}}
+  const back=async()=>{if(done||confirm('退出本局，返回卡组选择？')){done=true;sessionStorage.removeItem('playId');try{await post('stop',{id})}finally{location.reload()}}}
   $('#back').onclick=back
-  ;({id}=await post('start',{me:me.value,bot:bot.value}))
+  id=sessionStorage.getItem('playId')
+  if(id){
+   restored=await post('resume',{id})
+   after=restored.after
+  }else{
+   ;({id}=await post('start',{me:me.value,bot:bot.value}))
+   sessionStorage.setItem('playId',id)
+  }
   $('main').hidden=true;$('#game').hidden=false
   status.textContent='正在载入模型…'
   const io=createClient($('article'),0,{locale:()=> 'zh-CN',onGiveUp:back})
@@ -58,8 +80,17 @@ go.onclick=async()=>{
    $('#roll summary').textContent=(converted?'已转骰 · ':'')+'我方 '+dice.length+' 骰 · '+faces(dice)+' ▾'
    $('#roll div').textContent=log.join('\n')
   }
+  if(restored?.state){
+   const state=restored.state
+   round=state.roundNumber;dice=state.player[0].dice
+   updateHandQuotes(state)
+   io.notify({state,mutation:[]})
+  }
   while(!done){
-   const e=await post('next',{id})
+   const e=restored?.pending ?? await post('next',{id,after})
+   restored=null
+   if(done)return
+   if(e.cursor)after=e.cursor
    if(e.error)throw Error(e.error)
    if(e.notify){
     const {state,mutation}=e.notify
@@ -93,9 +124,20 @@ go.onclick=async()=>{
     await post('answer',{id,serial:e.serial,...reply})
     status.textContent='正在结算　·　'+model
    }
-   if('end' in e){done=true;status.textContent=e.saved===false?'本局结束 · 未开启记录':'本局已保存 · '+id.slice(0,8)}
+   if('end' in e){sessionStorage.removeItem('playId');done=true;status.textContent=e.saved===false?'本局结束 · 未开启记录':'本局已保存 · '+id.slice(0,8)}
   }
- }catch(err){console.error(err);status.textContent=info.textContent=err.message;go.disabled=false}
+ }catch(err){
+  if(done)return
+  console.error(err);status.textContent=info.textContent=err.message
+  if(id){
+   done=true
+   sessionStorage.removeItem('playId')
+   if($('#game').hidden)go.disabled=false
+   $('#back').onclick=()=>location.reload()
+   post('stop',{id}).catch(()=>{})
+  }else go.disabled=false
+ }
 }
+if(sessionStorage.getItem('playId'))go.click()
 }catch(err){info.textContent=err.message}
 </script></html>

@@ -17,7 +17,7 @@ from bridge import entities_for
 from teacher.collect import Seat, Run, arguments, rule
 from teacher.client import Chat
 from teacher.view import compact
-from agents.adapters import DECKS, SELECTABLE_DECKS, Script, board, desc, key, EL
+from agents.adapters import DECKS, EXPERT_DECKS, SELECTABLE_DECKS, Script, board, desc, key, EL
 from agents.bettergi_catalog import load_strategies
 from agents.bettergi_runtime import BetterGIStrategyBot, CHARACTER_IDS, ALIASES
 from agents.bench import Bench
@@ -99,7 +99,8 @@ class Player(Seat):
         bot=self.run.bots[self.seat]
         if isinstance(bot,Inference) and bot.preparation_enabled:
             from .preparation import decide
-            phase = "forced_switch" if self.past else "choose_active"
+            from gitcg.proto.state_pb2 import PHASE_TYPE_INIT_ACTIVES
+            phase = "choose_active" if self.latest.phase == PHASE_TYPE_INIT_ACTIVES else "forced_switch"
             return ChooseActiveResponse(active_character_id=decide(self,bot,phase,req.candidate_ids))
         if isinstance(bot,OpenShen):
             return ChooseActiveResponse(active_character_id=bot.active(self.latest.player[self.seat],req.candidate_ids))
@@ -277,7 +278,7 @@ def match(names,decks,seed,out,api=None,checkpoint=None,*,headless=False,selfpla
                 b=controller
             elif n not in KINDS:raise ValueError(n)
             elif n in ('expert','dstcg'):
-                if n=='expert' and d['id'] not in set(DECKS)-{'bench'}:raise ValueError('unsupported expert deck')
+                if n=='expert' and d['id'] not in EXPERT_DECKS:raise ValueError('unsupported expert deck')
                 b=Script(n,d['id'])
                 stack.callback(b.close)
             elif n=='openshen':b=OpenShen()

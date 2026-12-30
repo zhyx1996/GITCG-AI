@@ -27,7 +27,7 @@ DEFAULT_CORPUS = Path("runs/v2-ppo-corpus-01/games")
 DEFAULT_INIT = Path("runs/v2-joint-01/best.pt")
 DEFAULT_OUT = Path("runs/v2-ppo-v2")
 SEED = 92310421
-CARD_KEYS = {"entity_card", "move_card", "ledger_card", "opp_card", "hist_cards"}
+CARD_KEYS = {"entity_card", "move_card", "ledger_card", "opp_card", "hist_cards", "skill_card"}
 
 
 def load_game(path):
@@ -63,7 +63,7 @@ def values_for(model, rows, catalog, device, batch_size):
     model.eval()
     for start in range(0, len(rows), batch_size):
         group = rows[start:start + batch_size]
-        features = expand(ledger_batch(group, catalog, indexed=True), catalog, device)
+        features = expand(getattr(model, "batch_inputs", ledger_batch)(group, catalog, indexed=True), catalog, device)
         scores, value, _ = model(**features)
         chosen = torch.tensor([row.get("joint_chosen",row["chosen"]) for row in group], device=device)
         old = torch.tensor([row["old_logp"] for row in group], device=device)
@@ -125,12 +125,13 @@ def update(model, optimizer, rows, advantages, catalog, device, batch_size, prev
         for offset in range(0, len(block), 64):
             indices = block[offset:offset + 64]
             group = [rows[index] for index in indices]
-            features = expand(ledger_batch(group, catalog, indexed=True), catalog, device)
+            features = expand(getattr(model, "batch_inputs", ledger_batch)(group, catalog, indexed=True), catalog, device)
             chosen = torch.tensor([row.get("joint_chosen",row["chosen"]) for row in group], device=device)
             old_logp = torch.tensor([row["old_logp"] for row in group], device=device)
             target = torch.tensor([row["outcome"] for row in group], dtype=torch.float32, device=device)
             advantage = torch.tensor([advantages[index] for index in indices], dtype=torch.float32, device=device)
-            with torch.autocast(device_type="cuda", dtype=torch.bfloat16, enabled=torch.cuda.is_bf16_supported(including_emulation=False)):
+            use_bf16 = torch.device(device).type == "cuda" and torch.cuda.is_bf16_supported(including_emulation=False)
+            with torch.autocast(device_type="cuda", dtype=torch.bfloat16, enabled=use_bf16):
                 if hasattr(model, "dynamics"):
                     from .v3 import horizon_loss
                     ((scores,value,_),actions,tokens),future = model(

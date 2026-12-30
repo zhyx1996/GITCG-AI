@@ -34,7 +34,7 @@ def collect():
     DATA.mkdir(parents=True,exist_ok=True)
     games = list(schedule(SEED,2500,["expert","dstcg"]))
     # schedule alternates agent identities. Always bind the preset to expert.
-    from agents.adapters import DECKS
+    from agents.adapters import DECKS, EXPERT_DECKS
     from arena.pool import DeckPool
     import random
     pool = DeckPool()
@@ -46,7 +46,7 @@ def collect():
         while rival["id"] in seen:
             rival = pool.pair(rng)[0]
         seen.add(rival["id"])
-        preset = DECKS[sorted(set(DECKS)-{"bench"})[i%6]]
+        preset = DECKS[sorted(EXPERT_DECKS)[i % len(EXPERT_DECKS)]]
         tasks.append((split,None,[preset,rival],seed))
     with ProcessPoolExecutor(14) as workers:
         futures = [workers.submit(pair,i,g) for i,g in enumerate(tasks)]

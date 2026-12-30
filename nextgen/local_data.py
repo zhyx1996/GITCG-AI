@@ -7,7 +7,7 @@ import random
 from tempfile import TemporaryDirectory
 import zlib
 import torch
-from agents.adapters import DECKS
+from agents.adapters import DECKS, EXPERT_DECKS
 from arena.match import match
 from arena.pool import DeckPool
 from baseline.baseline import ENGINE, RULES
@@ -17,7 +17,7 @@ from teacher.view import compact
 def schedule(seed, pairs, agent_pool, expert_focus=False):
     rng = random.Random(seed)
     pool = DeckPool()
-    presets = sorted(set(DECKS) - {"bench"})
+    presets = sorted(EXPERT_DECKS)
     seen = set()
     for number in range(pairs):
         preset = DECKS[presets[number % len(presets)]]
@@ -74,7 +74,6 @@ def generate(job):
         meta = row.pop("provenance")
         if len(row["legal_actions"]) == 1 or "fallback" in meta["method"]:
             continue
-        row.pop("own_modifiers", None)
         row["teacher_agent"] = meta["agent"]
         row["teacher_method"] = meta["method"]
         row["outcome"] = .5 if report["winner"] is None else float(meta["seat"] == report["winner"])

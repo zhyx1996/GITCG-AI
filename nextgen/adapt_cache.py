@@ -25,7 +25,11 @@ class AdaptCache:
         self.catalog.features[1:, :TEXT].copy_(vec.detach())
         if not torch.isfinite(self.catalog.features).all():
             raise ValueError("invalid cast")
+        self.catalog.tuned_encoder = data["encoder"]
         self.sha = sha256(raw).hexdigest()
+        if self.root.name == "v33-hand-01" or self.root.name.startswith("v33-ppo-"):
+            from .v33_catalog import extend
+            extend(self.catalog, data["encoder"])
 
     def uses_tuned(self, checkpoint):
         path = Path(checkpoint).resolve()

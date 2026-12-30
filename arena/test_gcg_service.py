@@ -8,6 +8,27 @@ from arena.test_protocol_input import duel
 
 
 class ServiceTest(unittest.TestCase):
+    def test_only_neutral_messages_can_carry_price_forward(self):
+        b = Board()
+        b.feed(duel(1))
+        own = dict(type="cost_revise", controller_id=1, cost_revise=dict(
+            skill_costs=[dict(skill_id=14071, cost_list=[])]))
+
+        def feed(seq, *messages):
+            return b.feed(dict(server_seq=seq, msg_pack_list=[dict(messages=messages)]))
+
+        self.assertEqual(feed(1, own)["cost_verified_seq"], 1)
+        for seq, kind in enumerate(("op_timer", "phase_continue", "client_perform"), 2):
+            out = feed(seq, dict(type=kind))
+            self.assertEqual(out["cost_revision"]["seq"], 1)
+            self.assertEqual(out["cost_verified_seq"], seq)
+        token = dict(type="token_change", card_guid=11, token_type=1, before_raw=9, after_raw=8)
+        self.assertIsNone(feed(5, token)["cost_revision"])
+        self.assertNotIn("cost_verified_seq", feed(6, dict(type="op_timer")))
+        self.assertIsNone(feed(7, own, dict(type="pass", controller_id=2))["cost_revision"])
+        self.assertEqual(feed(8, own)["cost_verified_seq"], 8)
+        self.assertIsNone(feed(10, dict(type="op_timer"))["cost_revision"])
+
     def test_end_phase_defeat_not_carried_into_next_round(self):
         b = Board()
         b.feed(duel(1))

@@ -60,8 +60,9 @@ class DeviceServer:
         self.device, self.pipes = device, pipes
         self.limit, self.delay = limit, delay
         self.models = OrderedDict()
+        self.capacity = 6
+        self.tables = {}
         self.generators = defaultdict(OrderedDict)
-        self.table = None
         self.adapt = None
         self.tuned_table = None
         self.stop = threading.Event()
@@ -74,23 +75,35 @@ class DeviceServer:
             stat = Path(path).stat()
             if (stat.st_mtime_ns, stat.st_size) != (stamp, size):
                 raise RuntimeError('rollout checkpoint changed')
-            if len(self.models) >= 4:
-                self.models.popitem(last=False)
+            started = time.perf_counter()
+            if self.device.type == "cuda":
+                free, _ = torch.cuda.mem_get_info(self.device)
+                self.capacity = 6 if free >= 1024**3 else 3
+            while len(self.models) >= self.capacity:
+                old, _model = self.models.popitem(last=False)
+                del _model
+                self.tables.pop(old, None)
+                self.stats["evictions"] += 1
             self.models[key] = inference._load_policy(path, self.device, 42)
+            self.stats["load_ms"] += round((time.perf_counter()-started)*1000, 1)
             self.stats['loads'] += 1
         self.models.move_to_end(key)
         return self.models[key]
 
-    @torch.inference_mode()
-    def predict(self, key, requests):
-        model, catalog = self.load(key)
-        if self.table is None:
-            self.table = catalog.features.to(self.device)
-        table = self.table
+    def features(self, key, catalog):
         if self.adapt is not None and self.adapt.uses_tuned(key[0]):
             if self.tuned_table is None:
                 self.tuned_table = self.adapt.catalog.features.to(self.device)
-            table = self.tuned_table
+            return self.tuned_table
+        # A historical rival must keep its own encoder even when loaded second.
+        if key not in self.tables:
+            self.tables[key] = catalog.features.to(self.device)
+        return self.tables[key]
+
+    @torch.inference_mode()
+    def predict(self, key, requests):
+        model, catalog = self.load(key)
+        table = self.features(key, catalog)
         start = time.perf_counter()
         rows = [r[-1] for r in requests]
         x = {k: v.to(self.device, non_blocking=True) for k,v in collate(rows)}

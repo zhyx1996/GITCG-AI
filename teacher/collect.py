@@ -15,7 +15,7 @@ from gitcg import ActionResponse, CreateParam, Game, GameStatus, low_level
 from arena.pool import DeckPool
 from baseline.baseline import Baseline, ENGINE, RULES, player_view, proto_dict
 from bridge import require, response_for
-from nextgen.features import WINDOW, memory_event, observe
+from nextgen.features import WINDOW, memory_event, observe, hand_quotes, planning_info
 from .client import Budget, Chat, parse_choice, request_body
 from .flash import Meter, spent
 from .view import VERSION, R6, compact, load_cards, messages, public_events
@@ -201,6 +201,12 @@ class Seat(Baseline):
                 moves.append(dict(engine_index=i, action=data))
         obs = player_view(self.latest, self.seat)
         row = observe(self.seat, obs, moves, self.past)
+        hand_quotes(req, obs["player"][self.seat], row["card_details"])
+        from bridge import entities_for
+        _, visible = entities_for(obs["player"][self.seat], obs["player"][1-self.seat])
+        row["planning_targets"] = []
+        row["planning"] = planning_info(req, obs["player"][self.seat], visible=visible,
+                                        targets=row["planning_targets"])
         self.add_visible_fields(row, obs["player"][self.seat])
         if self.previous is not None:
             self.previous["next_public_count"] = obs["player"][1-self.seat]["hand_count"]

@@ -76,11 +76,19 @@ def review(first, second, retired, eligible=frozenset()):
                for o in opponents) < 3:
             continue
         candidates[deck] = mean([a["score"],b["score"]])
-    removed = sorted((k for k in candidates if k in eligible and k not in retired),key=candidates.get)[:2]
+    removed = sorted((k for k in candidates if k in eligible and k not in retired),key=candidates.get)
     return dict(removed=removed,retired=sorted(set(retired).intersection(eligible).union(removed)),candidates=candidates)
 
 
-def record(root, n, games, eligible=frozenset()):
+def carry_review(parent, summary, eligible):
+    folder = parent / "league"
+    first = json.loads((folder / "window-16.json").read_bytes())
+    previous = folder / "review-16.json"
+    retired = json.loads(previous.read_bytes())["retired"] if previous.exists() else []
+    return review(first, summary, retired, eligible)
+
+
+def record(root, n, games, eligible=frozenset(), *, parent=None):
     folder = root/"league"
     folder.mkdir(exist_ok=True)
     rows = [{k:g[k] for k in ("seat","decks","label","seed","outcome")}
@@ -91,6 +99,10 @@ def record(root, n, games, eligible=frozenset()):
     summary = summarize(row for i in range(n-WINDOW+1,n+1)
                         for row in json.loads((folder/f"batch-{i:02}.json").read_bytes()))
     write_json(folder/f"window-{n:02}.json",summary)
+    if n == WINDOW and parent is not None:
+        decision = carry_review(parent, summary, eligible)
+        write_json(folder/"review-16.json", decision)
+        print("cross-run deck review", decision, flush=True)
     if n%(2*WINDOW)==0:
         first = json.loads((folder/f"window-{n-WINDOW:02}.json").read_bytes())
         decision = review(first,summary,retired_before(root,n-1),eligible)

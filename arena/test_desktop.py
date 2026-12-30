@@ -51,3 +51,20 @@ class OverlayTest(unittest.TestCase):
                 return_value=(None,Mock(),0,"ready",True)), patch("arena.bgi_launcher.running",return_value=True),                 patch("arena.desktop.fetch",return_value={}),patch("arena.desktop.children",{}),                 patch("arena.desktop.weights",[Path(__file__)]),patch("pathlib.Path.open",mock_open()),                 patch("arena.desktop.subprocess.Popen") as start:
             self.assertIn("手动运行",action("pve-0"))
             self.assertIn("--execute-pve",start.call_args.args[0])
+
+
+class ProgressTest(unittest.TestCase):
+    def test_latest_run_counts_completed_updates_only(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from .desktop import training_progress
+        with TemporaryDirectory() as tmp:
+            for name in ("v33-hand-01", "v33-ppo-02", "v33-ppo-03", "v33-ppo-04"):
+                folder = Path(tmp) / name
+                folder.mkdir()
+                (folder / "environment.json").write_text('{"rounds":16}')
+                self.assertEqual(training_progress(Path(tmp)), (name, 0, 4096))
+                (folder / "metrics.json").write_text('[{"games":256}]')
+                self.assertEqual(training_progress(Path(tmp)), (name, 256, 4096))
+            (folder / "metrics.json").write_text('[')
+            self.assertEqual(training_progress(Path(tmp)), (name, None, None))

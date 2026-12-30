@@ -197,8 +197,8 @@ def ppo(model,catalog,args):
             weight = .1*max(0,1-iteration/max(1,(count-1)//8)) if teachers else 0
             jobs = [(19402+iteration*8+i,pool.pair(random),path) for i in range(min(8,count-iteration*8))]
             if getattr(args,'mixed',False):
-                from agents.adapters import DECKS
-                presets = sorted(set(DECKS)-{'bench'})
+                from agents.adapters import DECKS, EXPERT_DECKS
+                presets = sorted(EXPERT_DECKS)
                 for i,(seed,decks,current) in enumerate(jobs):
                     if getattr(args, "expert_heavy", False):
                         opponent = ('expert', 'expert', 'expert', 'rule',
