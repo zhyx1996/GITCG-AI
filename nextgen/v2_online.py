@@ -336,10 +336,15 @@ def run(pool, third=False, heldout=True):
             model = V3Policy().cuda().eval()
     else:
         model = train.LedgerPolicy().cuda().eval()
+    direct_inputs = V33 and json.loads((ROOT/'environment.json').read_bytes()).get('detail_projection') == 'linear-v1'
+    if direct_inputs:
+        model.enable_direct_inputs()
+    if V33 and os.getenv("GITCG_PUBLIC_STEP") == "1":
+        model.enable_public_step()
     if V3:
         groups = [[],[]]
         for key,param in model.named_parameters():
-            groups[int(not key.startswith(("dynamics.","deck_token.","retention.","payment.","dice_projection.","hand_projection.","detail_gain")))].append(param)
+            groups[int(not key.startswith(("dynamics.","deck_token.","retention.","payment.","dice_projection.","hand_projection.","detail_gain","detail_projection","step_projection")))].append(param)
         opt = torch.optim.AdamW([dict(params=groups[0],lr=3e-5),dict(params=groups[1],lr=3e-6)],fused=True)
     else:
         opt = torch.optim.AdamW(model.parameters(), lr=6e-6 if FOURTH else 3e-6, fused=True)
@@ -365,6 +370,7 @@ def run(pool, third=False, heldout=True):
         from . import mcp_bc
         expert.mcp_rows, bc_sha = mcp_bc.load(ROOT, metrics)
         if V33:
+            expert.human_slots = json.loads((ROOT/"environment.json").read_bytes()).get("human_slots", 1)
             expert.human_rows = [r for r in expert.mcp_rows if r.get("bc_origin") == "human"]
             expert.mcp_rows = [r for r in expert.mcp_rows if r.get("bc_origin") != "human"]
             print("BC human / MCP decisions", len(expert.human_rows), len(expert.mcp_rows), flush=True)
@@ -408,6 +414,7 @@ def run(pool, third=False, heldout=True):
             continue
         start = time.time()
         games = collect_batch(pool, arena, n)
+        collected = time.time()
         if V32:
             from .deck_league import record
             from .v32_pool import legacy_pool, roster
@@ -433,7 +440,9 @@ def run(pool, third=False, heldout=True):
                 model.dice_projection.requires_grad_(True)
             if V33:
                 model.hand_projection.requires_grad_(True)
-                model.detail_gain.requires_grad_(True)
+                if hasattr(model, "step_projection"):
+                    model.step_projection.requires_grad_(True)
+                (model.detail_projection if direct_inputs else model.detail_gain).requires_grad_(True)
             if ADAPT_RUN:
                 model.text.requires_grad_(True)
             if n or ADAPT_RUN:
@@ -441,8 +450,10 @@ def run(pool, third=False, heldout=True):
                                model.verb,model.phase,model.query,model.target_step):
                     branch.requires_grad_(True)
         rows = [r for g in games for r in g['actions']]
+        value_start = time.time()
         values, err = train.values_for(model,rows,catalog,'cuda',96)
         adv = advantages(games,values)
+        value_end = time.time()
         random.seed(SEED+n)
         expert.reset(SEED+n)
         rng = random.Random(SEED+n)
@@ -461,6 +472,7 @@ def run(pool, third=False, heldout=True):
             warmup(opt,n)
             applied_lr = [g["lr"] for g in opt.param_groups]
         passes = []
+        update_start = time.time()
         for _ in range(2 if FOURTH else 1):
             stats = train.update(model,opt,rows,adv,catalog,'cuda',256,.10,
                                  imitation=imitation,bc_weight=bc,clip=.10 if FOURTH else .2,
@@ -468,6 +480,7 @@ def run(pool, third=False, heldout=True):
             passes.append(dict(stats))
             if stats.get('stopped'):
                 break
+        update_end = time.time()
         if FOURTH:
             stats['passes'] = passes
         if stats['kl'] > .003 or stats.get('stopped'):
@@ -483,6 +496,9 @@ def run(pool, third=False, heldout=True):
         record = dict(batch=n+1,games=(n+1)*SIZE,decisions=len(rows),error=err,bc_weight=bc,
                       brier=sum((v-r['outcome'])**2 for v,r in zip(values,rows))/len(rows),
                       sha=digest(weights(n+1)),seconds=round(time.time()-start,1),**stats)
+        record["timing_seconds"] = dict(collection=round(collected-start, 3),
+                                        values_and_gae=round(value_end-value_start, 3),
+                                        update=round(update_end-update_start, 3))
         if V3:
             from collections import Counter
             record["phase_counts"] = dict(Counter(r["phase"] for r in rows))
@@ -502,7 +518,7 @@ def run(pool, third=False, heldout=True):
     results = {i:assess(pool,arena,i,True) for i in sorted({0,best,ROUNDS})} if heldout else {}
     if MULTI and heldout:
         from .multi_audit import audit
-        write_json(ROOT/'acceptance.json', audit(ROOT/'heldout', MULTI, results))
+        write_json(ROOT/'acceptance.json', audit(ROOT/'heldout', MULTI, results, arena))
     write_json(ROOT/'summary.json',dict(best=best,heldout=results,metrics=metrics))
     if heldout and MULTI and ADAPT is not None and STAGE_B:
         from .opponent import publish
@@ -537,6 +553,7 @@ if __name__ == '__main__':
                         help="V3.3: train imitation on action probability summed over legal payments")
     parser.add_argument("--local-bc", type=Path,
                         help="V3.3: use a validated local demonstration snapshot for a new run")
+    parser.add_argument("--public-step", action="store_true")
     args = parser.parse_args()
     ADAPT_RUN = bool(args.adapt_bge)
     if args.check_adapt and not ADAPT_RUN:
@@ -546,8 +563,11 @@ if __name__ == '__main__':
         parser.error("--marginal-bc requires --v33")
     MARGINAL_BC = args.marginal_bc
     DICE_WARMUP = args.dice_warmup
-    v33_parents = {"v33-hand-01": 2, "v33-ppo-02": 3, "v33-ppo-03": 4, "v33-ppo-04": 5}
+    v33_parents = {"v33-hand-01": 2, "v33-ppo-02": 3, "v33-ppo-03": 4, "v33-ppo-04": 5, "v33-ppo-05": 6}
     CONTINUE_V33 = V33 and args.v33.parent.name in v33_parents and args.v33.parent.resolve() == (Path("runs") / args.v33.parent.name).resolve()
+    if args.public_step and not (CONTINUE_V33 and ADAPT_RUN):
+        parser.error("--public-step requires V3.3 continuation and BGE adaptation")
+    os.environ["GITCG_PUBLIC_STEP"] = "1" if args.public_step else "0"
     if args.local_bc and (not CONTINUE_V33 or not args.local_bc.is_dir()):
         parser.error("--local-bc requires a V3.3 continuation and a snapshot directory")
     if DICE_WARMUP and not (CONTINUE_V33 and MARGINAL_BC and args.adapt_bge):
@@ -746,8 +766,13 @@ if __name__ == '__main__':
                     snapshot = select_snapshot(ROOT, source_root)
                 env.update(training_decks=[[d, c] for d,c in v32_pool.focus_pool(v32_pool.roster(MULTI))],
                            screening="curated-only", opponents=v32_pool.C1_COUNTS, mcp_source=digest(snapshot))
+            if CONTINUE_V33 and (not stamp.exists() or "detail_projection" in json.loads(stamp.read_bytes())):
+                env["detail_projection"] = "linear-v1"
+                env["human_slots"] = 3
             if ROOT.exists() and not stamp.exists() and any(ROOT.iterdir()):
                 raise ValueError("unidentified adaptation output")
+        if args.public_step:
+            env["public_step"] = "visible-characters-v1"
         if stamp.exists() and json.loads(stamp.read_bytes()) != env:
             raise RuntimeError("training environment changed")
         if args.check_adapt:

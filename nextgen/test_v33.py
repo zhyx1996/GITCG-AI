@@ -333,6 +333,23 @@ class HandTest(unittest.TestCase):
         self.assertEqual(h[0,:,5].tolist(),[0,0,1])
         self.assertFalse(h[2].any())
 
+    def test_direct_inputs(self):
+        old = V33Policy()
+        with torch.no_grad():
+            old.detail_gain.fill_(0.0002)
+        new = V33Policy()
+        new.enable_direct_inputs()
+        new.load_state_dict(old.state_dict())
+        self.assertFalse(new.detail_gain.requires_grad)
+        w = new.detail_projection
+        x = torch.randn(3, old.resource.in_features)
+        for shift, part in zip((1,2,0,0), w.chunk(4, dim=1)):
+            expected = old.detail_gain * old.resource(x).roll(shift, -1)
+            torch.testing.assert_close(torch.nn.functional.linear(x, part), expected)
+        restored = V33Policy()
+        restored.load_state_dict(new.state_dict())
+        self.assertTrue(torch.equal(restored.detail_projection, w))
+
     def test_upgrade(self):
         old = V32Policy()
         new = V33Policy()

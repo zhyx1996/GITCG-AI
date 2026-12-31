@@ -68,7 +68,7 @@ class LedgerPolicy(nn.Module):
 
     def forward(self, enc, enc_num, enc_keep, act, act_num, act_keep, entity_card,
                 move_card, targets, res_owner, res_num, ledger_card, ledger_counts,
-                ledger_keep, ledger_flags, base_effect, act_resource=None, option_vectors=None, retained=None, *, hand_state=None, entity_flags=None, entity_counters=None, card_extra=None, skill_card=None, skill_info=None, skill_owner=None, return_tokens=False, use_feedback=True):
+                ledger_keep, ledger_flags, base_effect, act_resource=None, option_vectors=None, retained=None, *, hand_state=None, entity_flags=None, entity_counters=None, card_extra=None, skill_card=None, skill_info=None, skill_owner=None, public_step=None, return_tokens=False, use_feedback=True):
         kind, side, element, _, phase = enc.unbind(-1)
         entity_vectors = self.cards(entity_card)
         deck_vectors = self.cards(ledger_card)
@@ -76,18 +76,28 @@ class LedgerPolicy(nn.Module):
                  + self.entity_num(scale(enc_num)) + entity_vectors)
         if hand_state is not None:
             board = board + self.hand_projection(hand_state)
-        if entity_flags is not None:
-            # Distinct output coordinates keep the shared projection from
-            # collapsing flags, counters and prices onto the same basis.
-            board = board + self.detail_gain * self.resource(entity_flags).roll(1, -1)
-        if entity_counters is not None:
-            board = board + self.detail_gain * self.resource(scale(entity_counters)).roll(2, -1)
-        if card_extra is not None:
-            board = board + self.detail_gain * self.resource(scale(card_extra))
+        direct = getattr(self, "detail_projection", None)
+        if direct is not None:
+            # Same log scaling as enc_num. Skills have separate owner indices.
+            fields = (entity_flags, entity_counters, card_extra)
+            if any(v is not None for v in fields):
+                numeric = torch.cat([(v if i == 0 else scale(v)) if v is not None else board.new_zeros(
+                    *board.shape[:-1], RESOURCE_DIM) for i, v in enumerate(fields)], dim=-1)
+                board = board + nn.functional.linear(numeric, direct[:, :-RESOURCE_DIM])
+        else:
+            if entity_flags is not None:
+                # Distinct output coordinates keep the shared projection from
+                # collapsing flags, counters and prices onto the same basis.
+                board = board + self.detail_gain * self.resource(entity_flags).roll(1, -1)
+            if entity_counters is not None:
+                board = board + self.detail_gain * self.resource(scale(entity_counters)).roll(2, -1)
+            if card_extra is not None:
+                board = board + self.detail_gain * self.resource(scale(card_extra))
         if skill_info is not None:
             # Bind each current cost and availability to its skill before pooling.
             # Bias-free projections leave padding and legacy rows at zero.
-            info = self.resource(scale(skill_info))
+            info = (self.resource(scale(skill_info)) if direct is None else
+                    nn.functional.linear(scale(skill_info), direct[:, -RESOURCE_DIM:]))
             vectors = info * (1 + self.cards(skill_card))
             # Slot zero holds the initiative snapshot and request. Static skills
             # belong to their character, including inactive and defeated slots.
@@ -95,7 +105,7 @@ class LedgerPolicy(nn.Module):
                 skill_owner = torch.zeros_like(skill_info[..., 0], dtype=torch.long)
             summary = vectors.new_zeros(board.shape).scatter_add(
                 1, skill_owner.long().unsqueeze(-1).expand_as(vectors), vectors)
-            board = board + self.detail_gain * summary
+            board = board + (self.detail_gain * summary if direct is None else summary)
         board[:, 0] = board[:, 0] + self.ledger_flags(ledger_flags)
         if hasattr(self, "deck_token"):
             deck = self.deck_token(entity_vectors, deck_vectors,
@@ -121,6 +131,8 @@ class LedgerPolicy(nn.Module):
             move_card = move_card.clone()
             move_card[..., :512] += option_vectors
         move = self.verb(verb) + self.element(element) + self.cards(move_card) + self.action_num(scale(act_num))
+        if public_step is not None and hasattr(self, "step_projection"):
+            move = move + torch.nn.functional.linear(public_step, self.step_projection)
         if retained is not None and hasattr(self, "retention"):
             move = move + self.retention(retained / 8)
         move = move + self.base_effect(scale(base_effect))

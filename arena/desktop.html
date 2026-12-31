@@ -53,7 +53,7 @@ if(!data)return
 const d=data,g=d.games,won=g.filter(x=>x[4]==='胜利').length
 let html=''
 if(page===0){
-html='<article>'+art+'<small>本地模拟器　 /　人机对战</small><h2>与 AI 过招</h2><p>'+(d.model?'对手模型　'+esc(d.model)+'　 ·　'+d.decks+' 套可选卡组':'启动本地服务后即可选择卡组')+'</p>'+(d.model?'<a class="gold" target="_blank" rel="noreferrer" href="http://127.0.0.1:8799/">进入对战　→</a>':btn('arena',d.owned.includes('arena')?'正在启动…':'启动对战服务','gold'))+'</article><div class="grid">'+[['模拟器对局',g.length],['我的胜场',won],['我的胜率',g.length?(100*won/g.length).toFixed(1)+'%':'—']].map(([k,v])=>'<div class="panel"><label>'+k+'</label><strong>'+v+'</strong></div>').join('')+'</div>'}
+html='<article>'+art+'<small>本地模拟器　 /　人机对战</small><h2>与 AI 过招</h2><p>'+(d.model?'对手模型　'+esc(d.model)+'　 ·　'+d.decks+' 套可选卡组':'启动本地服务后即可选择卡组')+'</p>'+(d.model?'<a class="gold" target="_blank" rel="noreferrer" href="http://127.0.0.1:8801/">进入对战　→</a>':btn('arena',d.owned.includes('arena')?'正在启动…':'启动对战服务','gold'))+'</article><div class="grid">'+[['模拟器对局',g.length],['我的胜场',won],['我的胜率',g.length?(100*won/g.length).toFixed(1)+'%':'—']].map(([k,v])=>'<div class="panel"><label>'+k+'</label><strong>'+v+'</strong></div>').join('')+'</div>'}
 if(page===0||page===2)html+='<section class="panel"><div class="row"><h2>'+(page?'全部对局':'最近对局')+'</h2>'+(page?btn('history','打开记录目录','link'):'<button class="link" data-page="2">查看全部 →</button>')+'</div>'+(g.length?table(['时间','我的卡组','对手卡组','回合','结果'],page?g:g.slice(0,3)):'<p>完成一局人机对战后，战报将显示在这里。</p>')+'</section>'
 if(page===2){
  let n=0
@@ -81,7 +81,7 @@ if(page===1){
  }else html+='<section class="panel"><h2>数据源</h2><p>玩家快照文件'+(d.source?'已找到，等待新对局':'尚未找到')+'<br>runs/gcg-service/player-snapshots.jsonl</p>需要外部数据源写入完整开局快照及后续增量。</section>'
 }
 if(page===3)html='<section class="panel"><h2>BGE 文本编码对照</h2>'+table(['编码器','轮次','测试损失','实战局数','胜率'],d.arms.map(([a,e,l,n,w])=>[a,e==null?'待记录':e+' / 3',l?.toFixed(5)??'—',n+' / 600',n?(100*w/n).toFixed(1)+'%':'—']))+'<p>同一份 V2 权重，配对换座对战临场变招。未跑完时请勿直接比较胜率。</p></section><section class="panel"><h2>V3 全量预热</h2><p>验证集余弦误差　'+(d.warm.map(x=>x.toFixed(5)).join(' → ')||'待记录')+'<br>'+d.stage+' 已训练　'+(d.total?d.batches+' / '+d.total+' 局':'待记录')+'</p>'+btn('logs','打开实验目录')+'</section>'
-if(page===4)html='<section class="panel"><h2>BetterGI</h2><p id="check">'+esc(check)+'</p>'+btn('check','检测本机安装','blue')+' '+btn('link','联动建议组')+'<p>仅检查路径、脚本和授权记录，不修改配置。</p></section><section class="panel"><h2>本地服务</h2><p>人机对战　127.0.0.1:8799　'+(d.model?'已连接':'未连接')+'<br>实时建议　127.0.0.1:18763　'+(d.advice!=null?'已连接':'未连接')+'</p>关闭窗口后，对战服务会保留。由本窗口启动的建议服务会在断开约 3 分钟后退出。</section>'
+if(page===4)html='<section class="panel"><h2>BetterGI</h2><p id="check">'+esc(check)+'</p>'+btn('check','检测本机安装','blue')+' '+btn('link','联动建议组')+'<p>仅检查路径、脚本和授权记录，不修改配置。</p></section><section class="panel"><h2>本地服务</h2><p>人机对战　127.0.0.1:8801　'+(d.model?'已连接':'未连接')+'<br>实时建议　127.0.0.1:18763　'+(d.advice!=null?'已连接':'未连接')+'</p>关闭窗口后，对战服务会保留。由本窗口启动的建议服务会在断开约 3 分钟后退出。</section>'
 if(d.errors.length)html+='<p>启动失败，请检查 runs/desktop-'+esc(d.errors[0])+'.log</p>'
 if($('#view').dataset.last!==html){$('#view').innerHTML=html;$('#view').dataset.last=html}
 }

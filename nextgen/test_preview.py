@@ -2,6 +2,7 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 import torch
 
@@ -38,11 +39,13 @@ class PreviewTest(unittest.TestCase):
                 return match(["rule", "rule"], [DECKS["bench"], DECKS["mozailu"]],
                              42, Path(root) / str(enabled), headless=True,
                              no_shuffle=True, preview_labels=enabled)
-            report, rows = play(True)
+            with patch.dict("os.environ", GITCG_PUBLIC_STEP="1"):
+                report, rows = play(True)
             plain, old = play(False)
         self.assertEqual(report, plain)
         self.assertEqual({r["provenance"]["seat"] for r in rows}, {0, 1})
         for r, before in zip(rows, old, strict=True):
+            self.assertEqual(r.pop("public_step"), r["preview_v1"])
             self.assertEqual(len(r["preview_v1"]), len(r["legal_actions"]))
             self.assertEqual({k:v for k,v in r.items() if k != "preview_v1"}, before)
         rows = rows[:6]

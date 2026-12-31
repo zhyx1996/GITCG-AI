@@ -35,8 +35,8 @@ TERMS = {
 def links():
     return json.loads(Path(__file__).with_name("links.json").read_bytes())
 
-def enrich(content,cards):
-    kinds,refs=links()
+def enrich(content,cards, references=None):
+    kinds,refs=references if references is not None else links()
     visible=content["定义"]
     skills={k for k in visible if k in kinds}
     for k,v in visible.items():

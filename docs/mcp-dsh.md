@@ -9,9 +9,11 @@
 
 先调用 rules() 和 state()。已有本次对局就从最新状态继续，若无法确认归属，先询问。不要覆盖、放弃或重开。若正在恢复已结束的本局，直接归档。
 
-新局调用 decks()，用 decks(name) 查看构筑，按需用 definitions(ids) 核实机制。用户指定的卡组优先。否则先独立选定你最有把握的一套，用一句中文说明赢法，再从其余卡组名中等概率抽取对手一次。不得根据结果重选。无法随机抽取时用当次 Unix 毫秒数对排序后的剩余名单长度取余作为下标，并说明采用了时间取样。
+新局调用 decks()。只使用本次返回的强势池，预期 11 套。若数量不符或出现 lib 旧赛事牌组，暂停并报告连接版本。对手固定为本地 Transformer，不能省略 opponent（省略会打 rule），也不能因输棋重抽。记录 idle 状态返回的 default_transformer，作为开局前参考。
 
-取 seed = (当前 Unix 秒数 mod 2147483647) + 1，记录实际整数。调用 start_game(deck=我方卡组名, opponent="transformer", opponent_deck=对方卡组名, seat=0, seed=该整数, concise=false)。保存返回的 game_id。响应丢失先查 state()，仅确认未开局时才用原参数重试。
+用户指定的对阵优先，未指定时按以下方法配对。将卡组 ID 按 ASCII 升序排列，编号从 0 开始。一次确定本批起始 Unix 秒 T。第 i 局从 i=0 开始，令 j=T+i，偏移量 d=1+((T+floor(i/11)) mod 10)，我方取 j mod 11，对方取 (j+d) mod 11。整批沿用同一个 T，连打 11 局双方各用每套一次。只用 decks(name) 查看己方构筑，按需用 definitions(ids) 核实机制。开局前简述赢法。
+
+取 seed=((T+i) mod 2147483647)+1。调用 start_game(deck=我方卡组名, opponent="transformer", opponent_deck=对方卡组名, seat=0, seed=该整数, concise=false)。保存返回的 game_id。响应丢失先查 state()，仅确认未开局时才用原参数重试。
 
 ## 打法
 
@@ -39,6 +41,8 @@
 ## 收尾
 
 持续到 finished，调用 recording(game_id)，列出 game_id、实际 seed、双方卡组与角色、胜者、回合数和返回的训练记录、字幕及报告路径。简评一个关键转折、一次值得改进的选择和对手表现。权重信息只引用服务明确返回的标识，未知就写未提供。不要把记录保存说成已经用于训练。
+
+仅在用户要求多局且本局已归档时继续，汇总全部胜负和异常，不筛掉败局。
 
 若返回 failed，记录 game_id、最后可确认的动作和报错，停止并如实报告。不要自行改动程序、权重、发布视频或另开一局。
 ```

@@ -75,6 +75,6 @@ class SchedulingTest(unittest.TestCase):
         with TemporaryDirectory() as tmp, patch.multiple(m,ROOT=Path(tmp),MULTI=roster,digest=lambda p:'test'):
             for n in (0,64):
                 m.assess(Pool(),m.DeckPool(),n,True)
-            report=audit(Path(tmp)/'heldout',roster,[0,64])[64]
+            report=audit(Path(tmp)/'heldout',roster,[0,64],m.DeckPool())[64]
             self.assertTrue(report['kaveh_target'] and report['new_target'])
             self.assertEqual(report['random_result'],'pass')

@@ -72,12 +72,19 @@ class ExpertBatches:
             self.rng.shuffle(self.queue)
         group, self.queue = self.queue[:needed], self.queue[needed:]
         if self.mcp_rows:
-            personal = bool(getattr(self, "human_rows", None))
-            if personal:
-                group.append(self.rng.choice(self.human_rows))
-                self.human_count += 1
-            group.extend(self.rng.choices(self.mcp_rows, k=4-int(personal)))
-            self.mcp_count += 4-int(personal)
+            n = getattr(self, "human_slots", 1) if getattr(self, "human_rows", None) else 0
+            if n:
+                # Keep old one-slot runs reproducible, avoid duplicate human
+                # decisions within a batch when enough examples exist.
+                if n == 1:
+                    group.append(self.rng.choice(self.human_rows))
+                elif len(self.human_rows) >= n:
+                    group.extend(self.rng.sample(self.human_rows, n))
+                else:
+                    group.extend(self.rng.choices(self.human_rows, k=n))
+                self.human_count += n
+            group.extend(self.rng.choices(self.mcp_rows, k=4-n))
+            self.mcp_count += 4-n
         return group
 
     def __call__(self, model):

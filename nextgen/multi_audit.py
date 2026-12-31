@@ -50,7 +50,11 @@ def compare(before, after):
     return dict(games=len(before),before=mean(before.values()),after=mean(after.values()),
                 delta=mean(delta),ci95=[boot[50],boot[1950]],decline_signal=boot[1950]<0)
 
-def audit(folder, roster, batches):
+def audit(folder, roster, batches, arena):
+    from agents.adapters import SELECTABLE_DECKS
+    # Match extend(), including the seventh fixed deck.
+    fixed = [*roster, SELECTABLE_DECKS['kaveh']]
+    random_target = 2 * min(300, len(arena.teams)-len({tuple(sorted(d['characters'])) for d in fixed}))
     ids=[d['id'] for d in roster]
     def load(n):
         data=json.loads((folder/f'{n:02}.json').read_bytes())
@@ -65,7 +69,6 @@ def audit(folder, roster, batches):
             if key in groups[name]:
                 raise ValueError('duplicate game')
             groups[name][key]=int(r['won'])
-        random_target = 2 * min(300, len(arena.teams)-len({tuple(sorted(d['characters'])) for d in roster}))
         if len(groups['random'])!=random_target or any(len(groups[d])!=168 for d in [*ids,'kaveh']):
             raise ValueError('unexpected evaluation size')
         return groups

@@ -233,7 +233,19 @@ def frame(row,meta,move):
     if verb=='switch':label+=' · '+s['characters'][int(move['target'].split('/')[-1])]['name']
     return dict(seat=seat,teams=teams,label=label,round=s['round'],step=meta['step'],cost=move['features']['dice_cost'])
 
-def match(names,decks,seed,out,api=None,checkpoint=None,*,headless=False,selfplay=False,learner=None,rival=None,strategies=None,controller=None,no_shuffle=False,full_policy=False,preview_labels=False,duel_weights=None,human=None,preparation_out=None,record_order=False,eval_top_p=.8):
+def opening_game(cp, first_player):
+    if first_player == 0:
+        return Game(create_param=cp)
+    if first_player != 1:
+        raise ValueError("invalid first player")
+    from gitcg import State
+    snapshot = json.loads(State(create_param=cp).json())
+    initial = snapshot["store"][snapshot["log"][0]["s"]["$"]]
+    initial["currentTurn"] = first_player
+    return Game(state=State(json=json.dumps(snapshot)))
+
+
+def match(names,decks,seed,out,api=None,checkpoint=None,*,headless=False,selfplay=False,learner=None,rival=None,strategies=None,controller=None,no_shuffle=False,full_policy=False,preview_labels=False,duel_weights=None,human=None,preparation_out=None,record_order=False,eval_top_p=.8,first_player=0):
     if human is not None and (not headless or names != ["human", "transformer"] or not checkpoint):
         raise ValueError("human play requires a local Transformer checkpoint")
     if duel_weights is not None:
@@ -298,6 +310,8 @@ def match(names,decks,seed,out,api=None,checkpoint=None,*,headless=False,selfpla
                 b=BetterGIStrategyBot(load_strategies()[strategies[len(run.bots)]])
             else:b=None
             run.bots.append(b)
+        run.public_step = os.getenv("GITCG_PUBLIC_STEP") == "1" or any(
+            hasattr(getattr(bot, "policy", None), "step_projection") for bot in run.bots)
         initial_order=None
         if record_order:
             shuffle=random.Random(seed)
@@ -315,7 +329,7 @@ def match(names,decks,seed,out,api=None,checkpoint=None,*,headless=False,selfpla
             cp.set_attr(low_level.ATTR_CREATEPARAM_NO_SHUFFLE_0,1)
             cp.set_attr(low_level.ATTR_CREATEPARAM_NO_SHUFFLE_1,1)
         cp.set_attr(low_level.ATTR_STATE_CONFIG_RANDOM_SEED,seed)
-        game=Game(create_param=cp)
+        game=opening_game(cp, first_player)
         run.generic_payments = any(isinstance(bot,Inference) and bot.payment_version == 32
                                    for bot in (run.bots if learner is None else [run.bots[learner]]))
         run.boundaries = {} if preview_labels and any(

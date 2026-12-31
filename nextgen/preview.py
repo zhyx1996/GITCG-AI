@@ -1,4 +1,4 @@
-"""Optional training-only supervision from Piovium candidate previews."""
+"""Visible Piovium action previews and legacy training labels."""
 import torch
 from torch import nn
 from torch.nn import functional as F
@@ -48,6 +48,17 @@ def label(events, chars):
             elif name == "aura":
                 y[4] = int(value != char.get("aura", 0))
     return result
+
+
+try:
+    from ._public_step import project
+except ImportError:
+    project = label
+
+
+def live_steps(previews, obs, seat):
+    chars = [char for side in (seat, 1-seat) for char in obs["player"][side]["character"]]
+    return [project(events, chars) for events in previews]
 
 
 def extract(request, obs, seat):

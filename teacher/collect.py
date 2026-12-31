@@ -194,13 +194,19 @@ class Seat(Baseline):
 
     def act(self, req):
         moves = []
+        previews = []
         for i, action in enumerate(req.action):
             if action.validity == 0:
                 data = proto_dict(action)
-                data.pop("preview", None)
+                previews.append(data.pop("preview", []))
                 moves.append(dict(engine_index=i, action=data))
         obs = player_view(self.latest, self.seat)
         row = observe(self.seat, obs, moves, self.past)
+        if getattr(self.run, "public_step", False):
+            from nextgen.preview import live_steps
+            if len(previews) != len(row["legal_actions"]):
+                raise ValueError("visible preview alignment")
+            row["public_step"] = live_steps(previews, obs, self.seat)
         hand_quotes(req, obs["player"][self.seat], row["card_details"])
         from bridge import entities_for
         _, visible = entities_for(obs["player"][self.seat], obs["player"][1-self.seat])

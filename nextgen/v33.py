@@ -190,6 +190,18 @@ def hand_batch(rows, catalog, *, indexed=False, state_only=False):
         catalog.features[ids] if catalog is not None else ids.unsqueeze(-1))
     inputs["skill_info"] = info
     inputs["skill_owner"] = owners
+    if not state_only and any("public_step" in row for row in rows):
+        effects = torch.zeros(*inputs["act_keep"].shape, 43)
+        for index, row in enumerate(rows):
+            if "public_step" not in row:
+                continue
+            if len(row["public_step"]) != len(row["legal_actions"]):
+                raise ValueError("visible preview alignment")
+            for action, step in enumerate(row["public_step"]):
+                if step is not None:
+                    effects[index, action, 0] = 1
+                    effects[index, action, 1:] = torch.tensor(step).reshape(42)
+        inputs["public_step"] = effects
     return inputs
 
 
@@ -201,6 +213,32 @@ class V33Policy(V32Policy):
         self.hand_projection = nn.Linear(20, self.cfg.width, bias=False)
         self.detail_gain = nn.Parameter(torch.zeros(()))
         nn.init.zeros_(self.hand_projection.weight)
+
+    def enable_direct_inputs(self):
+        if hasattr(self, "detail_projection"):
+            return
+        self.detail_gain.requires_grad_(False)
+        self.detail_projection = nn.Parameter(self.resource.weight.new_zeros(
+            self.cfg.width, 4 * RESOURCE_DIM))
+
+    def enable_public_step(self):
+        if not hasattr(self, "step_projection"):
+            self.step_projection = nn.Parameter(self.resource.weight.new_zeros(self.cfg.width, 43))
+
+    def load_state_dict(self, state_dict, *args, **kwargs):
+        if "step_projection" in state_dict:
+            self.enable_public_step()
+        elif hasattr(self, "step_projection"):
+            state_dict = dict(state_dict, step_projection=torch.zeros_like(self.step_projection))
+        if "detail_projection" in state_dict:
+            self.enable_direct_inputs()
+        elif hasattr(self, "detail_projection") and "detail_gain" in state_dict:
+            # Fold the previous scalar and output permutations into ordinary
+            # input columns once. Skills are projected before card binding.
+            w = state_dict["resource.weight"] * state_dict["detail_gain"]
+            state_dict = dict(state_dict, detail_projection=torch.cat(
+                [w.roll(1, 0), w.roll(2, 0), w, w], dim=1))
+        return super().load_state_dict(state_dict, *args, **kwargs)
 
     def inherit(self, state):
         if "hand_projection.weight" in state:

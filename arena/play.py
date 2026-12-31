@@ -17,7 +17,8 @@ from time import monotonic
 from gitcg import thread_initialize, thread_cleanup
 from gitcg.proto.rpc_pb2 import Response
 from google.protobuf.json_format import MessageToDict, ParseDict, ParseError
-from .match import match, SELECTABLE_DECKS as PRESETS
+from .match import match
+from .strong import DECKS as PRESETS
 from .studio import module
 from .play_assets import adapt, image, metadata
 from teacher.view import load_cards
@@ -157,7 +158,7 @@ class Table:
             self.waiting = None
             self.answers.put(response)
 
-    def run(self, decks, checkpoint):
+    def run(self, decks, checkpoint, first_player=0):
         thread_initialize()
         try:
             with TemporaryDirectory() as tmp:
@@ -166,7 +167,7 @@ class Table:
                 result, rows = match(["human", "transformer"], decks, randbelow(2**30),
                                      Path(tmp)/"play", checkpoint=checkpoint, headless=True,
                                      human=self, preview_labels=True, preparation_out=preparation,
-                                     record_order=True)
+                                     record_order=True, first_player=first_player)
                 if self.closed.is_set():
                     return
                 if not self.save:
@@ -178,7 +179,7 @@ class Table:
                     with (folder/"preparation.jsonl").open("x", encoding="utf8") as stream:
                         for row in preparation:
                             stream.write(json.dumps(row, ensure_ascii=False)+"\n")
-                result.update(game_id=self.id, checkpoint_sha256=digest, human_seat=0,
+                result.update(game_id=self.id, checkpoint_sha256=digest, human_seat=0, first_player=first_player,
                               engine="gitcg", opening_and_choices=self.opening)
                 with (folder/"decisions.jsonl").open("x",encoding="utf8") as out:
                     for row in rows:
@@ -210,10 +211,7 @@ def serve(port, checkpoint):
     from nextgen.catalog import ASSETS, definitions
     archive = ASSETS / "piovium-7.3.tar.gz"
     definitions73 = definitions(archive, extended=True) if archive.exists() else {}
-    source = Path(__file__).resolve().parents[1] / "data/arena/creators/bilibili-30888506.json"
-    deck = next(d for d in json.loads(source.read_bytes())["decks"]
-                if d["id"] == "bili-30888506-linea-dragon")
-    selectable = {**PRESETS, deck["id"]: deck}
+    selectable = PRESETS
     lists = {}
     for name, deck in selectable.items():
         items = []
@@ -271,6 +269,8 @@ def serve(port, checkpoint):
                     raise ValueError("invalid request")
                 if self.path == "/start":
                     pair = [selectable[body[k]] for k in ("me","bot")]
+                    initiative = body.get("initiative", "first")
+                    first_player = randbelow(2) if initiative == "random" else {"first":0, "second":1}[initiative]
                     with lock:
                         for key, old in list(tables.items()):
                             if old.closed.is_set() and monotonic() - old.touched > 120:
@@ -279,8 +279,8 @@ def serve(port, checkpoint):
                             return self.send_error(429)
                         t = Table()
                         tables[t.id] = t
-                        Thread(target=t.run,args=(pair,selected()),daemon=True).start()
-                    result = dict(id=t.id,saving=t.save)
+                        Thread(target=t.run,args=(pair,selected(),first_player),daemon=True).start()
+                    result = dict(id=t.id,saving=t.save,first_player=first_player)
                 else:
                     with lock:
                         t = tables.get(body["id"])
@@ -310,7 +310,7 @@ def serve(port, checkpoint):
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
-    p.add_argument("--port",type=int,default=8798)
+    p.add_argument("--port",type=int,default=8801)
     p.add_argument("--checkpoint",type=Path)
     args = p.parse_args()
     serve(args.port,args.checkpoint)

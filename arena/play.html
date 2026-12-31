@@ -16,6 +16,7 @@ details div{padding:8px;background:#11212d;border-radius:8px}
 <details id="mine"><summary></summary><div></div></details>
 <label>Transformer 的卡组<select id="bot"></select></label>
 <details id="theirs"><summary></summary><div></div></details>
+<label>首回合行动顺序<select id="initiative"><option value="random">随机先后手</option><option value="first">我方先手</option><option value="second">我方后手</option></select></label>
 <p id="info">正在加载卡组…</p>
 <section><button id="swap">交换卡组</button><button id="go" disabled>开始对战</button></section></main>
 <div id="game" hidden><header><span id="status"></span><small id="quotes" hidden>手牌费用 · 上次行动时</small><details id="roll" hidden><summary></summary><div></div></details><div><button id="full">全屏</button> <button id="back">返回选牌</button></div></header><article></article></div>
@@ -40,9 +41,9 @@ const post=async(path,data)=>{
 }
 try{
 const {decks,model,lists}=await (await fetch('/decks')).json()
-for(const el of [me,bot])for(const [key,names] of Object.entries(decks).sort(([a],[b])=>Number(b.startsWith('lib'))*-1+Number(a.startsWith('lib'))))
- el.add(new Option(names.join(' · ')+'　 / '+({'bili-30888506-linea-dragon':'比利君 · 邪龙莉奈娅',kaveh:'五秘传 · 专项训练版',kaveh_single:'单秘传'}[key]||key),key))
-me.value='kaveh_single';bot.value='kaveh'
+for(const el of [me,bot])for(const [key,names] of Object.entries(decks))
+ el.add(new Option(names.join(' · ')+'　 / '+({'bili-30888506-linea-dragon':'比利君 · 邪龙莉奈娅',kaveh:'五秘传 · 专项训练版','bili-30888506-flins':'比利君 · 菲林斯','bili-30888506-varka-1':'比利君 · 法尔伽'}[key]||key),key))
+me.value='moonbloom';bot.value='kaveh'
 function showLists(){
  for(const [el,id] of [[me,'#mine'],[bot,'#theirs']]){
   const list=lists[el.value],n=list.filter(x=>x.legend).reduce((s,x)=>s+x.count,0)
@@ -67,7 +68,7 @@ go.onclick=async()=>{
    restored=await post('resume',{id})
    after=restored.after
   }else{
-   ;({id}=await post('start',{me:me.value,bot:bot.value}))
+   ;({id}=await post('start',{me:me.value,bot:bot.value,initiative:$('#initiative').value}))
    sessionStorage.setItem('playId',id)
   }
   $('main').hidden=true;$('#game').hidden=false

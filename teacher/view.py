@@ -44,7 +44,7 @@ RULES_HINT = """
 元素调和会消耗手牌来换骰色，不增加骰数。使用爆发还需能量。检查当前附着和反应、护盾、召唤物与双方剩余资源。以卡面特殊效果和合法候选为准。"""
 
 
-def messages(row, events, cards, legend_used, version=VERSION):
+def messages(row, events, cards, legend_used, version=VERSION, *, references=None):
     used, board, teams, refs = set(), [], {}, {}
     for i, e in enumerate(row["entities"], 1):
         f, side, kind = e["features"], e["side"], e["kind"]
@@ -100,7 +100,7 @@ def messages(row, events, cards, legend_used, version=VERSION):
     system = SYSTEM if version == "teacher-7.2-r1" else SYSTEM + RULES_HINT
     if version in (VERSION, "teacher-7.2-r4", "teacher-7.2-r5", R6):
         from .rules import enrich, RULES
-        enrich(content, cards)
+        enrich(content, cards, references)
         if version in ("teacher-7.2-r4", "teacher-7.2-r5", R6):
             from .cache_study import stable_prompt
             prompt = stable_prompt(content)

@@ -80,6 +80,13 @@ class McpArchiveTest(unittest.TestCase):
         group = sampler.sample_rows()
         self.assertEqual((len(group), group.count("human"), group.count("mcp")), (32,1,3))
         self.assertEqual((sampler.human_count, sampler.mcp_count), (1,19))
+        sampler.human_slots = 3
+        sampler.human_rows = ["h1","h2","h3"]
+        sampler.queue = [dict(teacher_agent="expert")]*28
+        group = sampler.sample_rows()
+        self.assertEqual(len(group), 32)
+        self.assertCountEqual(group[-4:], ["h1","h2","h3","mcp"])
+        self.assertEqual((sampler.human_count, sampler.mcp_count), (4,20))
 
     def test_rejects_other_rules(self):
         report, rows = mcp_fixture()

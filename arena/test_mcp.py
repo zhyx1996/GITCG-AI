@@ -9,6 +9,19 @@ from .mcp_server import DEFAULT_CHECKPOINT
 
 
 class ConfigurationTest(unittest.TestCase):
+    def test_public_catalog(self):
+        from .mcp_server import DECKS, public_catalog
+        from teacher.rules import enrich
+        cards, references = public_catalog()
+        for deck in DECKS.values():
+            for key in deck["characters"] + deck["cards"]:
+                self.assertIn(str(key), cards)
+        view = {"定义": {"1614": cards["1614"]}}
+        enrich(view, cards, references)
+        self.assertTrue(cards["1614"].startswith("莉奈娅 "))
+        self.assertEqual(view["技能类别"]["16141"], "捕获方案/普通攻击")
+        self.assertIn("116143", view["关联说明"])
+
     def test_default_transformer_prefers_completed_kaveh(self):
         latest = Path("runs/v2-kaveh-02/last.pt")
         if not latest.is_file():
@@ -66,11 +79,16 @@ class StdioTest(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(len((await call("decks", name=key))["cards"]), 30)
                 self.assertEqual(len((await call("decks", name="raiden"))["cards"]), 30)
                 self.assertTrue((await call("decks", name="raiden"))["expert"])
-                self.assertFalse((await call("decks", name="lib15"))["expert"])
+                self.assertNotIn("lib15", names)
+                self.assertNotIn("bench", names)
+                self.assertIn("bili-30888506-linea-dragon", names)
+                blocked = await session.call_tool("start_game", dict(deck="raiden", opponent="transformer", opponent_deck="lib15"))
+                self.assertTrue(blocked.isError)
                 unsupported = await session.call_tool("start_game", dict(deck="lib15", opponent="expert"))
                 self.assertTrue(unsupported.isError)
                 self.assertEqual((await call("state"))["status"], "idle")
                 self.assertIn("1407", await call("definitions", ids=[1407]))
+                self.assertIn("莉奈娅", (await call("definitions", ids=[1614]))["1614"])
                 first = await call("start_game", deck="raiden", opponent="expert", concise=True)
                 self.assertEqual(first["status"], "choose")
                 self.assertNotIn("术语", first["view"])

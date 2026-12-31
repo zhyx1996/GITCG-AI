@@ -19,9 +19,20 @@ from gitcg import thread_cleanup, thread_initialize
 from mcp.server.fastmcp import FastMCP
 from pydantic import Field, StrictInt
 
-from agents.adapters import EXPERT_DECKS, SELECTABLE_DECKS as DECKS
+from agents.adapters import EXPERT_DECKS
+from .strong import DECKS
 from teacher.rules import RULES, TERMS
 from teacher.view import RULES_HINT, compact, load_cards, messages
+from functools import lru_cache
+
+@lru_cache(maxsize=1)
+def public_catalog():
+    from nextgen.catalog import ASSETS, definitions
+    from teacher.build_links import collect_links
+    archive = ASSETS / "piovium-7.3.tar.gz"
+    cards = load_cards()
+    cards.update({str(key): value[0] for key, value in definitions(archive, extended=True).items()})
+    return cards, collect_links(cards, archive)
 from .match import match
 
 # Pin the completed run so active training cannot change an opponent mid-match.
@@ -57,7 +68,8 @@ class GameSeat:
                              daemon=True)
 
     def decide(self, row, events, flags, meta, cards):
-        view = json.loads(messages(row, events, cards, flags)[-1]["content"])
+        cards, references = public_catalog()
+        view = json.loads(messages(row, events, cards, flags, references=references)[-1]["content"])
         if self.concise:
             for field in ("定义", "关联说明"):
                 view[field] = {key: text.split()[0] for key, text in view[field].items()}
@@ -146,7 +158,7 @@ def create_server(checkpoint=None, output=Path("runs/mcp")):
 
     server = FastMCP("Piovium", log_level="WARNING",
                      instructions="先查 rules 和 decks。只控制自己的座位，逐步调用 play，直到 finished。")
-    cards = load_cards()
+    cards, _ = public_catalog()
     cards.setdefault("321043", '伊比尼伯龙之眼 support 6*Aligned 此卡牌进入手牌时：治疗我方受伤最多的角色1点。 我方宣布结束时：如果此牌在手牌中，则随机将其置于我方牌组中。 入场与结束阶段时：赋予我方随机4张手牌费用降低。')
     lock = Lock()
     game = None
@@ -191,7 +203,7 @@ def create_server(checkpoint=None, output=Path("runs/mcp")):
         if deck not in DECKS or rival not in DECKS:
             raise ValueError("unsupported deck")
         if opponent == "expert" and rival not in EXPERT_DECKS:
-            raise ValueError("unsupported expert deck, choose opponent_deck from " + ", ".join(EXPERT_DECKS))
+            raise ValueError("unsupported expert deck, choose opponent_deck from " + ", ".join(k for k in EXPERT_DECKS if k in DECKS))
         chosen_path = checkpoint or default_checkpoint()
         if opponent == "transformer" and not chosen_path.is_file():
             raise ValueError("server needs --checkpoint")

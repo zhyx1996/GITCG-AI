@@ -94,7 +94,7 @@ def training_progress(root):
 
 
 def state():
-    arena = fetch("8799/decks")
+    arena = fetch("8801/decks")
     names = {"moonbloom":"月绽放","kaveh":"五秘传卡维","bench":"班尼特 / 刻晴 / 可莉"}
     for key,team in arena.get("decks",{}).items():
         if isinstance(team,list):
@@ -213,7 +213,7 @@ def action(name, dashboard=None):
             raise ValueError("模型不可用")
         checkpoint = current_weights()[int(index)]
         name = "advisor"
-    cmd,url = {"arena":(["arena.play","--port","8799"],"8799/decks"),
+    cmd,url = {"arena":(["arena.play","--port","8801"],"8801/decks"),
                "advisor":(["arena.bgi_advisor"],"18763/advice")}[name]
     if fetch(url) or (name in children and children[name].poll() is None):
         return "已有服务正在运行，请先停止原服务再切换模式"

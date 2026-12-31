@@ -34,7 +34,7 @@ outputs/
 checkpoints/
 *.jsonl
 !data/arena/decks.jsonl
-!evaluation/decisions.jsonl
+!docs/archive/teacher-evaluation/decisions.jsonl
 provider-private.jsonl
 
 # 根目录的本地验证日志

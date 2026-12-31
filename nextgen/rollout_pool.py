@@ -39,8 +39,8 @@ def collate(items):
                     identity[:,0] = np.arange(n)
                     identity[:,2:] = -1
                     arrays.append(identity)
-        elif key in ("option_vectors","retained"):
-            width = 512 if key=="option_vectors" else 8
+        elif key in ("option_vectors","retained","public_step"):
+            width = {"option_vectors":512, "retained":8, "public_step":43}[key]
             arrays = [row[key] if key in row else np.zeros((len(row["act"]),width),dtype=np.float32)
                       for row in items]
         else:

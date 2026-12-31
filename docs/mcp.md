@@ -1,13 +1,13 @@
 # 用 MCP 接入一名牌手
 
-先准备好本项目的模拟器与教师卡面缓存。用项目虚拟环境运行以下命令，工作目录为仓库根目录。
+先按主文档准备模拟器与卡面缓存。完整测试还会挑战临场变招，需要 Node.js 和 `python -m agents.prepare` 准备的第三方脚本。用项目虚拟环境运行以下命令，工作目录为仓库根目录。
 
 ```powershell
 python -m pip install -r requirements-mcp.txt
 python -m unittest arena.test_mcp
 ```
 
-在支持 stdio 的客户端中设置工作目录为本仓库，命令使用项目虚拟环境的 Python，参数为 `-m arena.mcp_server`。默认 Transformer 对手使用 `runs/v2-online-04/last.pt`，即 Online-05 的固定起点权重；可用 `--checkpoint` 指向其他本地权重。每个客户端独享一个进程和一个座位。服务不监听网络端口，不需要模型密钥。客户端自行管理模型、会话和推理预算。
+在支持 stdio 的客户端中设置工作目录为本仓库，命令使用项目虚拟环境的 Python，参数为 `-m arena.mcp_server`。显式选择 transformer 时，默认从项目发布配置解析权重，空闲时可用 state() 查看 default_transformer；可用 `--checkpoint` 指向其他本地权重。每个客户端独享一个进程和一个座位。服务不监听网络端口，不需要模型密钥。客户端自行管理模型、会话和推理预算。
 
 以下为客户端配置示例，需替换两个路径占位符。
 
@@ -25,9 +25,9 @@ python -m unittest arena.test_mcp
 
 ## 给 Agent 的任务
 
-> 作为七圣召唤牌手，先用 rules 阅读规则，用 decks 选择牌组。调用 start_game 开局，在同一会话内打到 finished。每次阅读当前局势和候选，按需用 definitions 查定义。考虑对手可能响应和先后手，局势变化时及时调整计划。每次用 play 提交最新 decision、一个 action 编号和一句中文 reason。可附 strategy、round_plan、action_sequence_plan 简短目标。只依据工具返回的可见信息行动。
+> 作为七圣召唤牌手，先用 rules 阅读规则，用 state 确认没有未完成的本局，用 decks 获取 11 套强势牌组，按 [DSH 轮换规则](mcp-dsh.md) 配对。调用 start_game 时明确填写 opponent="transformer" 和 opponent_deck，在同一会话内打到 finished。每次阅读当前局势和候选，按需用 definitions 查定义。考虑对手可能响应和先后手，局势变化时及时调整计划。每次用 play 提交最新 decision、一个 action 编号和一句中文 reason。可附 strategy、round_plan、action_sequence_plan 简短目标。只依据工具返回的可见信息行动。
 
-- `start_game` 示例为 `{"deck":"iansan","opponent":"expert","seat":1,"concise":true}`。默认镜像，可指定 `opponent_deck`。支持 rule、dstcg、expert 和已配置的 transformer。expert 不支持 bench。
+- `start_game` 示例为 `{"deck":"iansan","opponent":"transformer","opponent_deck":"kaveh","seat":0,"concise":true}`。默认镜像，可指定 `opponent_deck`。支持 rule、dstcg、expert 和已配置的 transformer。expert 不支持 bench。
 - 默认每步附卡面说明。精简模式只列名称，调用 `definitions` 时传入 `{"ids":[1407]}`。牌表来自公开预设，按定义编号排序。
 - `play` 会等到模拟器处理完对方和强制动作，直接返回下一决策或结果。响应丢失时用 `state` 恢复，不能重复提交旧编号。每步编号独立，目标和来源编号也仅在该步有效。
 - 换牌、出战、重投等非行动请求由原有流程处理。进程退出会丢失未完成对局。使用 `abandon` 并传入 game_id 可提前结束。
@@ -35,7 +35,7 @@ python -m unittest arena.test_mcp
 
 ### 训练与视频记录
 
-临场变招对手仅有 raiden、iansan、moonbloom、mozailu、ailin、consecrated 六套脚本。调用 `decks(name)` 可检查返回的 `expert` 标记。使用其他卡组挑战临场变招时，需显式指定支持的 `opponent_deck`。轮换脚本与赛事卡组淘汰互相独立。
+底层临场变招脚本有 raiden、iansan、moonbloom、mozailu、ailin、consecrated 六套。交互端仅开放强势池内的交集。调用 `decks(name)` 可检查返回的 `expert` 标记。使用其他卡组挑战临场变招时，需显式指定支持的 `opponent_deck`。轮换脚本与赛事卡组淘汰互相独立。
 
 归档时保留按槽位对应的 `own_modifiers` 和可见实体的 `card_details`。旧记录缺失的附件不补全。`report.json` 包含双方初始牌序，`spectator-private.json` 和双方决策文件也可能包含私有信息。它们只能用于赛后复盘，不可作为决策输入。预览和后续状态仅作训练标签。
 
@@ -57,7 +57,7 @@ python -m nextgen.mcp_archive runs/mcp/<game-id> --out runs/training-material/<a
 
 ```text
 你是《七圣召唤》的牌手。使用 Piovium MCP 工具完成一整局对战。
-先调用 rules 了解规则，再调用 decks 选择指定牌组，随后调用 start_game。
+先调用 rules 和 state，已有本局就续打。新局按 docs/mcp-dsh.md 的轮换规则从 decks() 配对，调用 start_game 时必须明确传 opponent="transformer"、双方牌组和新的 seed。
 只根据工具返回的当前行动方可见信息行动。每次 play 必须使用最新 decision 和一个候选 action 编号，reason 用一句中文说明这一步的目的。
 首次获得行动权时填写 strategy，说明整局方向。每个新回合第一次行动时填写 round_plan，说明本回合如何应对双方角色、召唤物、手牌、骰子和行动权。连续快速行动的第一次填写 action_sequence_plan，说明这段连续行动的目标。局面变化后重新检查并更新计划，计划可以中途修改。
 不要输出候选编号以外的自造动作，不要重复提交过期 decision。遇到响应丢失先调用 state。直到工具返回 finished，再调用 recording 保存训练素材路径。
