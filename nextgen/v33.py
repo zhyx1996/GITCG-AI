@@ -208,8 +208,8 @@ def hand_batch(rows, catalog, *, indexed=False, state_only=False):
 class V33Policy(V32Policy):
     batch_inputs = staticmethod(hand_batch)
 
-    def __init__(self):
-        super().__init__()
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
         self.hand_projection = nn.Linear(20, self.cfg.width, bias=False)
         self.detail_gain = nn.Parameter(torch.zeros(()))
         nn.init.zeros_(self.hand_projection.weight)

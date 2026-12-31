@@ -22,8 +22,8 @@ def relative_correction(delta, keep):
 
 
 class V32Policy(V3Policy):
-    def __init__(self):
-        super().__init__()
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
         # The old PreviewHead is not trained or invoked in this version.
         del self.feedback
         self.dice_projection = nn.Linear(16, 2*self.cfg.width, bias=False)
